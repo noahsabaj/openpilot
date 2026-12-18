@@ -1,0 +1,82 @@
+{
+  "FORD": {
+    "route": "54827bf84c38b14f/2023-01-26--21-59-07",
+    "segment": 4,
+    "log": "rlog.bz2",
+    "sha256": {
+      "ecamera.hevc": "0c76369f55d8d604c60207ddc46fd392e193ed28d17f17bf2852d794ef5fc137",
+      "fcamera.hevc": "ccc508be8ca58424d5cdbeb31929121201935c284a3dc64afb5358d8cc9b6f92",
+      "rlog.bz2": "20e41fb8d5f40ff754b602351dae6872062bd57e3554f98dfc31eab4863e6148"
+    }
+  },
+  "GM": {
+    "route": "376bf99325883932/2022-10-27--13-41-22",
+    "segment": 1,
+    "log": "rlog.bz2",
+    "sha256": {
+      "ecamera.hevc": "0526a09fdbb1b9615482a2b69e48a798be6dea84e69dad7a4590e3cb5bef3b31",
+      "fcamera.hevc": "394a04b3b81186213746747450767fdcd9439927b87c0ac215a32b5f252d661b",
+      "rlog.bz2": "08ca6522f98e83a261d752a4bc6e5cc95ccfe99b7aad6658daa17cf7200964b0"
+    }
+  },
+  "HYUNDAI2": {
+    "route": "d545129f3ca90f28/2022-11-07--20-43-08",
+    "segment": 3,
+    "log": "rlog.bz2",
+    "sha256": {
+      "ecamera.hevc": "ea66d25bc7b7c1aa30c1b6dbcf3bb7e4cd6c7bd6fb3d40d9c453bf69d6c5a725",
+      "fcamera.hevc": "9ce501d4083825efe56aaa07d03ccc7cbc354143b3cd7bccc5b0640c1c729560",
+      "rlog.bz2": "5569707214c79a663fa4108ecdc666f837dd6b30f698aed954ef14b30518f491"
+    }
+  },
+  "RAM": {
+    "route": "17fc16d840fe9d21/2023-04-26--13-28-44",
+    "segment": 5,
+    "log": "rlog.bz2",
+    "sha256": {
+      "ecamera.hevc": "270b7a53f3e8ab37562c30b15cae13a8099025b66f1f9273e7ebe4e17c244af6",
+      "fcamera.hevc": "48385f61f5b506ffa783956f6b031242644e24ce53a777e9b84c3fffdb89f8f4",
+      "rlog.bz2": "4511f960b773adfb7aabbea90daab98c53afe18b525226ddec8ea9389636757e"
+    }
+  },
+  "RIVIAN": {
+    "route": "bc095dc92e101734/000000db--ee9fe46e57",
+    "segment": 1,
+    "log": "rlog.zst",
+    "sha256": {
+      "ecamera.hevc": "415cce2a0388078d7b5882117edf986f57e4a67e03eeb267ecbbbb9a8f10c656",
+      "fcamera.hevc": "d1f2bafee1f397c663c32edfbfbe2a59c04d47be5cbf245a2a06a760a597e6fd",
+      "rlog.zst": "cdac5fa406ca04b291939909a0952351f78f4cffeacbfd0e5f134fc7d7eb45c5"
+    }
+  },
+  "TESLA": {
+    "route": "aebd8f1d4ea16066/000002d8--5850d3ea5c",
+    "segment": 2,
+    "log": "rlog.zst",
+    "sha256": {
+      "ecamera.hevc": "38b5513b5aebe5183a5935fd51397b209b80a231c1de45e34eb0a74072b74587",
+      "fcamera.hevc": "923cefc5ba5e0ea1728ca52ef53fd0440432b579a43550ae8a4e9e7fcf90218d",
+      "rlog.zst": "1770f70d8f8053e5b1984ed4f9d704be8d58f6d55b59cafd6aa11109aaf777c1"
+    }
+  },
+  "TOYOTA3": {
+    "route": "8011d605be1cbb77/000000cc--8e8d8ec716",
+    "segment": 6,
+    "log": "rlog.zst",
+    "sha256": {
+      "ecamera.hevc": "4709efed8376f0eca7adb20ab6fa293fc327413956a9fcfd51aef262d74be74b",
+      "fcamera.hevc": "f3bfc54674fff86907d4696b9573ee29bf061d68926d02dd42a77a0179692650",
+      "rlog.zst": "50ada4907f8117eb85caff4c10d05bdc2804c0500680ba393e1c5ea82038a1bf"
+    }
+  },
+  "test": {
+    "route": "98395b7c5b27882e/0000002b--2686b5a2d0",
+    "segment": 1,
+    "log": "rlog.zst",
+    "sha256": {
+      "ecamera.hevc": "d42b9ccc13b35ccbcb77787bf311a7a8ee1e60255412df4e6c8dacde65e04e8a",
+      "fcamera.hevc": "55bbabc1f481fb86170c4203d629264dca44b0c09cdbe93a577cb5446e00261e",
+      "rlog.zst": "bb74414f3ef0d9c1f92713c52baa775ca96602312ff8ff8413491ccb5f238a14"
+    }
+  }
+}

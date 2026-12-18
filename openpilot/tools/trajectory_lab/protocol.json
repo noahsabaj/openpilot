@@ -1,0 +1,14 @@
+{
+  "version": "1.0",
+  "task": "Forecast the recorded vehicle's future displacement using only the supplied forward images. This is offline prediction. No driving or control commands.",
+  "horizon_seconds": [1,2,3,4,5],
+  "frame": "Local level frame at the last input. x metres forward, y metres to the right, relative to the vehicle at time zero. Positions are cumulative.",
+  "primary": "Mean of Euclidean displacement errors at 1, 2, 3, 4, 5 s (ADE5, m), averaged over all complete fixed cases. Lower is better.",
+  "secondary": "5 s endpoint Euclidean error, mean absolute x and y errors, and 1 s error. Slowing flag if last second's step length is 2 m or more below first second's step length.",
+  "panels": "Eight public openpilot 1.0 test segments. Primary anchors at frames 160, 540, 920. A separate non-overlap challenge per recording maximizes 5 s speed reduction over candidate indices 320..380 and 700..760 at 10-frame intervals. Never pool panel scores.",
+  "reference": "Integrate logged vEgo and calibrated device yaw rate over 5 s with a 10 ms step and zero initial heading. This is dead reckoning, not surveyed ground truth.",
+  "openpilot": "Two raw-calibrated views at 20 Hz, last 2 s including the anchor (41 frame pairs). Reset state for each case. No turn request, right-hand traffic, fixed action lookahead 0.50 and 0.525 s. Interpolate the 33-point plan at the five horizons. No telemetry input to the networks.",
+  "chat": "Direct assistant estimates in this conversation, not API calls. Five equally spaced paired frames (at approx -2, -1.5, -1, -0.5 and 0 s), JPEG renderings of the same packed input tensors. No telemetry, model results, held-out future images or tools estimating motion from pixels. Earlier prompts remain in conversation. Label differences in temporal input and execution.",
+  "control": "One constant-speed straight-line predictor initialized with logged current speed as a separate, privileged sanity check.",
+  "discipline": "Freeze numerical submissions before examining future motion or network results. No invalid or incomplete submissions. Cases are correlated. Use cluster bootstrap by recording, not by sample or by frame."
+}

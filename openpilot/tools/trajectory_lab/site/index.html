@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data:; media-src 'self' file:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Drive Lab · Recorded road research</title>
+<link rel="icon" href="data:,"><link rel="stylesheet" href="lab.css">
+<script defer src="data.js"></script><script defer src="camera.js"></script>
+<script defer src="lab.js"></script><script defer src="surround.js"></script>
+</head><body>
+<header><div class="shell bar">
+<a class="brand" href="#benchmark"><svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="currentColor"/><g fill="none" stroke="#092321" stroke-width="2.6" stroke-linecap="round"><path d="M7 27C7 17 17 18 17 8M19 27C19 17 29 18 29 8"/><path d="M13 27l.4-2M18 18l2-1.9M22.9 10L23 8"/></g></svg>Drive Lab</a>
+<nav aria-label="Lab"><a href="#benchmark">Benchmark</a><a href="#surround">Surround view</a><a href="#method">Method</a></nav>
+<span class="status"><i></i> Offline replay</span></div></header>
+<main class="shell">
+<div id="error" role="alert" hidden></div>
+<section id="benchmark">
+<div class="title"><div><div class="kicker">01 / Trajectory benchmark</div><h1>Five seconds ahead</h1></div>
+<div class="actions"><a class="action" href="Blind-kit.zip" download>↓ Blind kit</a><button id="openImport" class="active">＋ Compare a CSV</button></div></div>
+<div class="studybar"><div class="switch" id="sources" aria-label="Study"></div><label>Group <select id="group"></select></label></div>
+<p class="describe" id="description"></p>
+<div class="grid">
+<article class="player">
+<div class="sectiontop"><div class="stepper"><button id="backCase" aria-label="Previous case">‹</button><select id="scene" aria-label="Case"></select><button id="nextCase" aria-label="Next case">›</button></div>
+<div class="switch" id="channels"><button data-view="0" aria-pressed="true">Narrow</button><button data-view="1" aria-pressed="false">Wide</button><button data-view="2" aria-pressed="false">Pair</button></div></div>
+<div id="reel"><video id="clip" muted playsinline preload="auto" hidden></video><canvas id="film" width="1024" height="512" role="img" aria-label="Selected camera recording"></canvas><span class="overlay" id="stage"></span><button id="full" class="overlay" title="Open complete input card">Input card ↗</button></div>
+<div class="seek"><button class="play" id="play" aria-label="Play scene">▶</button><span id="atTime" class="mono"></span><input type="range" id="scrub" min="-2" max="5" value="0" step=".05" aria-label="Scene time"><button id="reset" title="Return to the final input" aria-label="Return to the prediction time">0 s</button></div>
+<div class="sourceInfo"><span id="sourceTitle"></span><button class="bare" id="reviewButton" hidden>Label review ↗</button><button class="bare" id="numeric">Coordinates ↗</button></div>
+</article>
+<article class="paths">
+<div class="sectiontop"><h2>Forecast paths</h2><div class="switch" id="plots"><button data-plot="map" aria-pressed="true">Map</button><button data-plot="time" aria-pressed="false">Error</button></div></div>
+<div id="plotLegend" aria-label="Visible paths"></div>
+<div id="chart" role="img" aria-label="Paths relative to the last input frame"></div>
+<div class="bottomNote"><span id="valueNote"></span><button id="actual" aria-pressed="true" class="bare">● Recorded</button></div>
+</article></div>
+<article class="results"><div class="sectiontop"><h2 id="resultsTitle"></h2><span id="summaryCaption"></span></div><div class="tablewrap" tabindex="0" aria-label="Comparison results, scroll sideways for all columns"><table id="scoreTable"></table></div>
+<div class="footline"><span id="confidence"></span><a id="csv" download>Results CSV ↓</a></div></article>
+<details id="eventDetail"><summary>What counts as a pass?</summary><div id="definitions"></div></details>
+</section>
+<section id="surround" hidden>
+<div class="title"><div><div class="kicker">02 / Seven-camera replay</div><h1>All the way around</h1></div><a class="action" href="Surround-view.mp4">Watch guided video ↗</a></div>
+<div class="studybar"><div id="headings" class="switch" aria-label="Heading"><button data-yaw="0">Front</button><button data-yaw="90">Right</button><button data-yaw="180">Rear</button><button data-yaw="270">Left</button></div>
+<label>Coverage test <select id="drop"><option value="">All 7 cameras</option></select></label></div>
+<p class="describe" id="instructions">Drag the street view to turn. Click the panorama to jump or select a camera below to inspect its own feed.</p>
+<article id="rigPlayer">
+<video id="rigVideo" src="media/atlas.mp4" muted playsinline preload="metadata" hidden></video>
+<div id="dual"><div id="look"><canvas width="1320" height="440" id="pan" tabindex="0" aria-label="Pan with the arrow keys. Press Home for the front view."></canvas><span class="overlay" id="bearing"></span><button id="stitch" class="overlay" hidden>Back to panorama</button></div>
+<div id="bird"><canvas width="600" height="600" id="above" role="img" aria-label="Flat ground projection, dark region unseen"></canvas><span class="overlay">Ground projection</span></div></div>
+<div class="seek"><button id="rigPlay" class="play" aria-label="Play camera replay">▶</button><span id="rigTime" class="mono"></span><input type="range" id="rigScrub" min="0" max="219" step="1" value="0" aria-label="Replay frame"><button id="speed">1×</button></div>
+<canvas id="strip" width="2460" height="256" role="img" aria-label="Stitched panorama with front at center and rear at edges"></canvas>
+<div id="thumbs"></div>
+<div class="lineup" id="detectionTools"><label><input type="checkbox" id="showObjects" checked> Object detections</label>
+<span class="small">YOLOX-S · Confidence ≥ 35%</span><button id="objectInfo" class="bare">Camera comparison ↗</button>
+<button class="bare" id="expandBird">Ground view ↗</button></div>
+</article>
+<div class="readings"><div>Horizon covered<b id="coverage"></b></div><div>Unseen angle<b id="gap"></b></div><div>Ground covered<b id="ground"></b></div><div>Capture span<b id="span"></b></div></div>
+<p id="coverageNote" class="describe"></p>
+<details><summary>How the cameras fit together</summary><p>Seven calibrated cameras in the Argoverse 2 Sensor Dataset cover one Pittsburgh drive. The film runs at 20 frames per second. Each front exposure gets the nearest unused frame from each camera within 25 ms. The capture span is the time between the earliest and latest exposures in that group. It can exceed 25 ms.</p>
+<p>The panorama assumes distant objects. The overhead view projects the road onto a flat 24 m square. Close objects, buildings and people can stretch or double at seams. The dark center has no image data. Coverage measures geometry and ignores obstructions. The coverage test marks directions lost if one stream vanishes. Images in overlap regions and the ground view still come from the full replay.</p>
+<p>This is a local camera experiment. No factory Subaru feed was accessed. The driving networks in the benchmark use separate forward views. <a href="results/surround/alignment.json">Frame data</a> · <a href="results/surround/coverage.json">Angular coverage</a> · <a href="results/surround/rig.json">Calibration</a></p></details>
+</section>
+<section id="method" hidden><div class="title"><div><div class="kicker">03 / Method &amp; data</div><h1>What the scores mean</h1></div></div><div class="reading" id="methodBody">
+<p>There are three experiments here. The first measures forecasting error on ordinary road segments. The others deliberately select unusual motion and traffic scenes. No scores are pooled across them.</p>
+<h2>What each participant saw</h2>
+<p>For each case, I predicted five pairs of coordinates directly from a JPEG with five pairs of forward views, spaced about half a second apart. I had the earlier conversation and knew the sampling design. I did not have the case’s logged speed, future imagery, event label or network outputs. These are one-time predictions from this session. The comparison makes no claim about the specific model versions in the X post.</p>
+<p>Scarab and Springbok used the openpilot 1.0 ONNX exports, the same two seconds and 41 pairs of calibrated frames. Each run starts with empty recurrent state and uses a fixed right-hand traffic convention and no turn request. Each plan is sampled at 1 through 5 seconds. Differences in history, compression, compute and training data limit the comparison.</p>
+<h2>Reading the table</h2>
+<p>The mean error averages five straight-line distances from the forecast to the recorded position. The 1 s and 5 s columns are group averages at those times. The last columns describe the selected case. The map uses separate horizontal and vertical scales so small lateral shifts are visible. It places forward up and right to the right. The model paths remain frozen when the video advances. Moving markers interpolate between the one-second positions.</p>
+<p>The straight-line control knows the starting speed. The stationary control stays at the origin. Neither receives camera images. Measured speed is privileged information unavailable to the forecasting models. A short path can avoid overlapping an actor without making progress.</p>
+<h2>How the reference paths were built</h2>
+<ul><li><strong>Openpilot recordings.</strong> Eight public test segments, three fixed times each and a separate selected slowdown per segment. The reference integrates logged speed and calibrated yaw rate. Dead reckoning can drift. The paired bootstrap resamples whole recordings, with only eight clusters.</li>
+<li><strong>Urban events.</strong> Separate recordings in the Argoverse 2 Sensor validation split. Motion and cuboids come from the dataset. The vehicle footprint is an approximation. A green departure may follow a wait for a person or vehicle to clear.</li>
+<li><strong>Approaches.</strong> A separate sample from the AV2 training split enriched using point colors. After the session forecasts were locked, I used the larger color frames to verify the traffic signals, keeping uncertain examples in the motion groups. Some scenes also contain other vehicles. Training overlap is unknown.</li></ul>
+<p>Argoverse 2 uses different camera placements. I projected its front-center and left stereo views onto openpilot’s narrower and wider ray grids. The wide camera is monochrome. Some signal colors visible to the label reviewer were absent from the model crops. Playback uses 5 fps in these two studies and 20 fps for the openpilot clips. Networks always receive their 20 Hz inputs.</p>
+<h2>How to add a model</h2>
+<p>Download the blind kit. It contains only past-image cards, a common prompt and blank templates. Keep results hidden until forecasts are saved. Supply one full study or all studies at once. Use <b>Compare a CSV</b> on the Benchmark tab. Imported predictions remain in this tab and clear when you reload. Choose the same button again to export the comparison.</p>
+<p>While the player has focus, press space to toggle playback and the left or right arrow to step by a frame. Shift with an arrow changes cases. On the panorama, the arrow keys turn the view.</p>
+<h2>Audit the experiment</h2>
+<div id="audit"></div>
+<p>The private benchmark in the social post has no verified one-to-one mapping to these recordings or criteria. These are original open-loop rules. They cannot establish crash avoidance, safe operation, or the relative safety of any driver-assistance system.</p>
+<p><a href="https://blog.comma.ai/1.0release-model-card/">openpilot 1.0 model card</a> · <a href="https://github.com/commaai/openpilot/tree/v1.0/openpilot/selfdrive/test/process_replay">CI recordings</a> · <a href="https://argoverse.github.io/user-guide/datasets/sensor.html">AV2 Sensor guide</a> · <a href="https://www.argoverse.org/about.html">Dataset terms</a> · <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a></p>
+</div></section>
+</main>
+<footer class="shell"><span>Local research only · No vehicle connection or driving commands</span><span>AV2 imagery © 2021 Argo AI, LLC · <a href="results/sources.txt">Credits &amp; licenses</a></span></footer>
+<dialog id="modal"><div class="sectiontop"><h2 id="modalTitle"></h2><button id="closeDialog" aria-label="Close">✕</button></div><div id="modalBody"></div></dialog>
+<noscript>This local viewer needs JavaScript enabled. The results and standalone movie work independently.</noscript>
+</body></html>
