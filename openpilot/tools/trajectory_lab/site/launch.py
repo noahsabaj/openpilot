@@ -96,9 +96,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
 def main():
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument('--no-browser', action='store_true')
+  parser.add_argument('--review', action='store_true', help='Open the camera and simulation study')
   args = parser.parse_args()
+  if args.review and not (ROOT / 'results/review/index.html').is_file():
+    parser.error('Camera results have not been built in this copy')
   with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as httpd:
     address = f'http://127.0.0.1:{httpd.server_port}/'
+    if args.review:
+      address += 'results/review/index.html'
     print(address, flush=True)
     if not args.no_browser:
       print('Drive Lab is local. Press Control-C to stop.', file=sys.stderr)

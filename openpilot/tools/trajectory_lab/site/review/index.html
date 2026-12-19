@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data:; media-src 'self' file:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Seven cameras · Drive Lab</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="review.css">
+  <script defer src="study.js"></script><script defer src="replay.js"></script><script defer src="review.js"></script>
+</head>
+<body>
+<header>
+  <div class="shell bar">
+    <a class="brand" href="../../index.html" aria-label="Drive Lab home">
+      <svg width="32" height="32" fill="none" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="currentColor"/><path d="M6 25C6 15 15 18 15 7M17 25C17 16 26 17 26 7M11.5 25l1-3M17 16l2-2M21 10l.5-3" stroke="#092321" stroke-linecap="round" stroke-width="2.2"/></svg>
+      Drive Lab
+    </a>
+    <nav aria-label="Study"><a href="#replay">Replay</a><a href="#depth">Detection</a><a href="#sim">Simulation</a><a href="#car">Forester</a><a href="#reports">Reports</a></nav>
+    <span class="only"><i></i> Offline only</span>
+  </div>
+</header>
+<main>
+  <p id="issue" class="shell" role="alert" hidden></p>
+  <section id="replay" class="shell intro">
+    <div class="headline">
+      <div>
+        <div class="eyebrow">Recorded roads &nbsp; / &nbsp; Argoverse 2</div>
+        <h1>What seven cameras see</h1>
+        <p class="summary">Follow people and vehicles across views and compare their estimated positions with labels.</p>
+      </div>
+      <div class="pick"><label for="recording">Recording</label><select id="recording" aria-label="Choose recording"></select></div>
+    </div>
+    <div class="replay">
+      <div class="replayGrid">
+        <div class="images">
+          <div class="imageBox">
+            <canvas id="camera" width="1024" height="706" aria-label="Selected camera with detector boxes"></canvas>
+            <span id="activeCam" class="overlay"></span>
+            <span id="skew" class="overlay"></span>
+          </div>
+          <div id="views" role="group" aria-label="Camera views"></div>
+        </div>
+        <div class="mapbox">
+          <div class="mapTitle"><span>Top view</span><span class="mono" id="numTracks"></span><select id="range" aria-label="Top view radius"><option value="35">35 m</option><option value="15">15 m</option></select></div>
+          <canvas id="map" width="880" height="880" aria-label="Vehicle-centered estimates and annotated object centers at the current time"></canvas>
+          <div class="legend"><span><i></i>Observed</span><span><i></i>Predicted</span><span><i></i>Label</span></div>
+        </div>
+      </div>
+      <div class="transport">
+        <button id="play" type="button" aria-label="Play camera replay">▶ Play</button>
+        <input id="timeline" type="range" min="0" max="24" value="12" aria-label="Camera group">
+        <output for="timeline" id="stamp"></output>
+        <select id="rate" aria-label="Playback speed"><option value="5">0.5×</option><option value="10">1×</option><option value="2.5">0.25×</option></select>
+        <div class="switches">
+          <label><input id="boxes" type="checkbox" checked> Boxes</label>
+          <label><input id="truth" type="checkbox" checked> Labels</label>
+          <label><input id="uncertainty" type="checkbox"> Uncertainty</label>
+        </div>
+      </div>
+    </div>
+    <div class="inspect">
+      <label for="track">Inspect a track</label><select id="track" aria-label="Inspect a confirmed track"></select>
+      <output id="trackInfo"></output>
+    </div>
+    <div class="under">
+      <span id="caption"></span>
+      <span>Argo AI, LLC · <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a></span>
+    </div>
+    <details>
+      <summary>How to read this replay</summary>
+      <p>The shaded sector shows the selected camera’s approximate field of view. Boxes are raw detector outputs and can include false detections. Select any track in the map to inspect its range and contributing cameras. In the map, green marks are confirmed tracks with new measurements. Amber marks continue briefly without a new observation. Gray squares show independent dataset labels. The uncertainty option draws a circle around each track. Larger circles indicate less certainty.</p>
+      <p>Each example lasts 2.4 seconds. We selected three different recordings with the most nearby side, forward pedestrian and rear labels, in that order. The estimates and labels can differ because of detection errors, occlusion, timing, and annotation filters. The recordings come from Argoverse 2. No Forester camera is connected.</p>
+    </details>
+  </section>
+
+  <section id="depth" class="shell block">
+    <div class="eyebrow">01 &nbsp; / &nbsp; Recorded camera performance</div>
+    <div class="sectionLead"><h2>How many objects did we locate?</h2><p>Twenty unseen recordings, with 25 synchronized groups each. A person must be within 2.5 m of the label, a vehicle within 4 m. Matches are one-to-one within each class.</p></div>
+    <div id="depthNumbers" class="facts"></div>
+    <div class="cols">
+      <article><div class="panelTitle"><h3>Recall by direction</h3><select id="zone" aria-label="Direction around vehicle"></select></div><div id="direction"></div><p id="zoneText" class="note"></p></article>
+      <article><div class="panelTitle"><h3>Depth and tracking</h3><select id="category" aria-label="Object class"><option value="">All objects</option><option value="_person">People</option><option value="_vehicle">Vehicles</option></select></div><div id="method"></div><p id="timingText" class="note"></p></article>
+    </div>
+    <p class="callout" id="observations"></p>
+    <details><summary>Matching, uncertainty and dropped frames</summary><p id="outages"></p><p>Ground height was estimated on development data. The detector combines camera rays with an object-size prior. A motion filter associates objects across views and carries estimates across short gaps. All estimates include tentative tracks. Confirmed tracks require at least two observations. The reference set contains labeled cars, trucks and people at 3–35 m with at least five lidar returns. The matched fraction of estimates is sensitive to this filter.</p>
+    <div class="links"><a href="../surround/depth/report.md">Depth report ↗</a><a href="../surround/depth/sectors.md">Directional analysis ↗</a></div></details>
+  </section>
+
+  <section id="sim" class="shell block">
+    <div class="eyebrow">02 &nbsp; / &nbsp; MetaDrive 0.5.0</div>
+    <div class="sectionLead"><h2>How did the planner perform in simulation?</h2><p id="simLead"></p></div>
+    <p id="draft" hidden>Layout preview with two earlier highway development cases. These numbers are excluded from the unseen benchmark.</p>
+    <div id="simNumbers" class="facts"></div>
+    <div class="comparison">
+      <label for="compare">Compare seven cameras with</label><select id="compare"></select>
+      <span id="difference" aria-live="polite"></span>
+    </div>
+    <div id="matrix"></div>
+    <div class="key"><span class="both">Both passed</span><span class="win">Only seven passed</span><span class="loss">Only comparison passed</span><span class="neither">Neither passed</span></div>
+    <div class="cols scenario">
+      <article>
+        <div class="panelTitle"><h3 id="family"></h3><select id="case" aria-label="Select scenario"></select></div>
+        <div class="mono" id="caseMeta"></div>
+        <div id="outcomes"></div>
+        <div class="panelTitle graphLabel"><h4>Speed in m/s</h4><span>Simulated time</span></div>
+        <svg id="trace" viewBox="0 0 520 176" role="img" aria-label="Speed curves for the selected scenario"></svg>
+        <div class="legend"><span><i></i>Seven cameras</span><span><i></i><b id="compName"></b></span></div>
+      </article>
+      <article id="clipPanel">
+        <div class="panelTitle"><h3>Recorded trials</h3><select id="clip" aria-label="Simulation replay"></select></div>
+        <video id="film" controls muted playsinline preload="metadata"></video><p id="filmText" class="note"></p>
+      </article>
+    </div>
+    <p id="simTiming" class="note"></p>
+    <div class="scroll"><table><caption>Same policy, different object inputs</caption><thead><tr><th>Input</th><th>Passed</th><th>Progress</th><th>Collision</th><th>Red</th><th>Missed stop</th><th>Off route</th><th>Timeout</th></tr></thead><tbody id="totals"></tbody></table></div>
+    <details><summary>How we compared the runs</summary>
+      <p>Every run receives the same route, odometry interface, stop locations, required stops and speed target. The reference supplies noisy simulator object positions. In the camera runs a detector and motion filter replace those positions. The simulator still supplies labels for scoring. The one-view and three-view variants mask the other camera tiles before detection.</p>
+      <p>The model has to arrive without a collision, route departure, red-light crossing or missed stop. The new suite checks the front bumper at intersections and requires half a second below 0.6 m/s at stop signs. Weather and lighting affect the rendered images. Road grip stays constant. These trials measure generalization within the simulated families.</p>
+      <p id="oldCases"></p>
+      <p>The interval resamples complete matched cases within each scenario family 10,000 times. Seven cameras versus simulator tracks is the primary comparison. Other camera layouts are exploratory.</p>
+    </details>
+  </section>
+  <section id="car" class="shell block">
+    <div class="eyebrow">03 &nbsp; / &nbsp; Passive vehicle data</div>
+    <div class="sectionLead"><h2>What we know about EyeSight</h2><p>Fifty public segments came from one other U.S. 2023 Forester Sport. The offline reader never connects to a vehicle or sends commands.</p></div>
+    <div class="cols">
+      <article><div class="panelTitle"><h3>Recorded evidence</h3><span class="mono mint">Read only</span></div><dl id="vehicle"></dl></article>
+      <article><div class="panelTitle"><h3>Remaining questions</h3></div>
+        <p>The software fingerprint alone cannot identify the processor, installed RAM, or available FPGA resources in your Forester.</p>
+        <p>The recording shows traffic on both bus labels. Physical isolation, low-speed steering, the two-bit steering field and coexistence with emergency braking remain unresolved.</p>
+        <p>CAN logs do not contain the rear or bumper camera images needed for this study. No factory feature was changed.</p>
+        <div class="links"><a href="../forester/hardware.md">Hardware evidence ↗</a><a href="../forester/public-audit-report.md">CAN audit ↗</a></div>
+      </article>
+    </div>
+  </section>
+
+  <section id="reports" class="shell block">
+    <div class="eyebrow">04 &nbsp; / &nbsp; Verification</div>
+    <div class="sectionLead"><h2>Evidence and reproducibility</h2><p id="causal"></p></div>
+    <details id="forecastPanel">
+      <summary>How do the forecasts compare with Springbok and Scarab?</summary>
+      <p>We compared predicted and recorded positions at one-second intervals over five seconds. Lower mean displacement error is better. The sealed ChatGPT forecasts come from the earlier session. The models saw different inputs.</p>
+      <div class="scroll"><table><caption>Original 125 recorded cases · mean error in meters</caption><thead><tr><th>Forecast</th><th>Roads C</th><th>Events E</th><th>Signals S</th><th>Pooled</th><th>Final point</th></tr></thead><tbody id="paths"></tbody></table></div>
+      <p id="support"></p>
+      <div id="newRoads" hidden>
+        <div class="scroll"><table><caption>Additional recordings · mean error in meters</caption><thead><tr><th>Forecast</th><th>Average</th><th>Final point</th><th>Change vs Scarab</th><th>95% interval</th></tr></thead><tbody id="additional"></tbody></table></div>
+        <p id="fresh"></p>
+      </div>
+      <p>The simulator learns separate control outputs. Forecast errors and completion rates answer different questions.</p>
+    </details>
+    <div id="files" class="files"></div>
+    <p class="note">The original benchmark cases remain development checks. This page reports offline research and cannot establish road safety. Recorded street imagery and derived measurements are from <a href="https://www.argoverse.org/about.html">Argoverse 2</a>, © Argo AI, LLC. The images were resized and the replay adds detections and tracks.</p>
+  </section>
+</main>
+<footer class="shell"><a href="../../index.html">← Drive Lab</a><span>Local results · No vehicle connection</span><a href="#replay">Back to top ↑</a></footer>
+</body>
+</html>

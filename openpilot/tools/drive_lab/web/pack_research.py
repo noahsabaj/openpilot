@@ -204,7 +204,7 @@ def main():
       'longitudinal': {
         'totals': forester_long['totals'],
         'static_opendbc_constants': forester_long['static_opendbc_constants'],
-        'candidate_limits': forester_long.get('candidate_limits'),
+        'command_limits': None,
       } if forester_long else None,
       'audit': {
         'segments': forester_audit['segments'],
@@ -244,6 +244,7 @@ def main():
       'rgb_disagree_n': shadow['rgb_disagree_n'],
       'rgb_disagree_pct': shadow['rgb_disagree_pct'],
       'bev_alert_clips': shadow['bev_alert_clips'],
+      'bev_available':shadow.get('bev_available',0),
       'scarab_miss_flagged': shadow['scarab_miss_flagged'],
       'scarab_miss_total': shadow['scarab_miss_total'],
       'top_5': shadow['top_15'][:5],

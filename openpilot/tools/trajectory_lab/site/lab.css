@@ -179,8 +179,8 @@ dialog .sectiontop{position:sticky;top:0;z-index:2;background:var(--card);border
  .bar{gap:0;flex-wrap:wrap;height:auto}
  .brand{font-size:19px;gap:8px;padding:14px 0 8px}
  .brand svg{width:29px;height:29px}
- nav{width:100%;gap:26px;height:40px}
- nav a{font-size:14px}
+ nav{width:100%;gap:8px;justify-content:space-between;height:40px}
+ nav a{font-size:clamp(11px,3.25vw,14px);white-space:nowrap}
  .status{display:flex;position:absolute;top:23px;right:14px;font-size:10px}
  .switch button,.studybar .switch button{padding:7px 8px;font-size:12px}
  .title{padding-top:19px;gap:15px}
@@ -240,3 +240,5 @@ dialog .sectiontop{position:sticky;top:0;z-index:2;background:var(--card);border
  .switch button,.studybar .switch button{font-size:11px}
  .status{font-size:9px;letter-spacing:0}
 }
+
+@media(min-width:561px) and (max-width:720px){nav{gap:12px}nav a{font-size:13px}.brand{font-size:18px}}

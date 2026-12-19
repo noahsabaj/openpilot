@@ -125,3 +125,49 @@ model=$("$PY" -c 'import json; print(json.load(open("experiments/run/qualificati
 A resumed run verifies the design, source, model and trace digests. The four arms are simulator tracks, one camera, three forward cameras and seven cameras. The primary comparison is seven cameras versus simulator tracks. The secondary comparisons vary camera coverage. All camera runs use the same detector and host-motion tracker. The recording study uses full-resolution per-camera detection while the simulation uses a tiled detector input. The simulator clock runs at 20 Hz, detections at 5 Hz and predictions between exposures. Timings are measured separately and do not imply real-time capability.
 
 For the original 25 scenarios use a different run directory and register with `--split legacy --arm sim --arm seven`. Concrete results belong to a specific checkpoint, design and renderer. GPU output can vary slightly even at a fixed seed. The comparison checks road geometry, position, target, run completeness and initial-frame luminance. Rain, haze and lighting changes affect only synthetic imagery. These results cannot establish on-road safety.
+
+## Restoring a private kit
+
+A local kit contains the original and retrained model weights, public detector, a small training cache, registry hashes and the locked scenario designs. It never contains raw owner logs. It belongs outside the browser's served directory. The SHA-256 file is saved separately. Use a previously recorded trusted checksum. Restore to a new staged directory so that each command either writes a new file or checks identical content.
+
+```sh
+source experiments/environment.sh
+"$PY" -m experiments.package verify /path/to/kit.zip --sha256 "$EXPECTED"
+"$PY" -m experiments.package restore /path/to/kit.zip --sha256 "$EXPECTED"
+"$PY" -m experiments.validate_kit /path/to/kit.zip --sha256 "$EXPECTED"
+```
+
+For a replay from the complete kit, use the saved qualification choice and run the two `experiments.evaluate run` and `experiments.aggregate` commands above. Do **not** re-register the restored designs. The validation command tests the kit in a temporary Git export using the existing isolated Python environment and pinned submodules. Model outputs can vary slightly with renderer and platform. A restored input hash protects provenance, not bit-for-bit determinism.
+
+## Additional recorded-path checks
+
+The CPU replay independently checks that the three offline seeds recover the development scores. It also scores the five-point neural forecast directly, separately from the adjusted Scarab path. The residual experiment was motivated by the previously inspected results and is exploratory. Its coefficients, regularization and speed support are determined on the original training and development folds. Its weights are separate from the simulator.
+
+```sh
+"$TP" -m experiments.forecast_audit
+"$PY" -m experiments.residual fit
+"$PY" -m experiments.residual score
+"$PY" -m experiments.new_roads register
+"$PY" -m experiments.new_roads predict
+"$TP" -m experiments.new_roads seal
+"$PY" -m experiments.new_roads score
+```
+
+The additional-recording roster is the remainder of the downloaded AV2 validation metadata after removing every earlier study, training record and camera recording already present. Reuse the saved roster for a specific replay. The prediction stage streams public image pairs, computes two frozen ONNX models and saves only local inputs and estimates. The next process adds the two neural forecast variants and seals all predictions. A separate process verifies the receipt before using the observed trajectories. Only one anchor per recording contributes to the paired intervals.
+
+## Local viewer and reports
+
+The full viewer requires the original private Drive Lab data bundle with the original recordings and metadata. Browser code is under `openpilot/tools/trajectory_lab/site`. The study keeps images, trajectories and reports outside the repository. Numeric reports are regenerated from the original files and the saved run directory.
+
+```sh
+"$PY" -m experiments.report_evidence
+"$PY" -m experiments.sectors
+"$PY" -m experiments.visual_replay
+"$PY" -m experiments.selection_report
+"$PY" web/pack_research.py
+"$PY" -m web.review
+"$PY" -m web.check_viewer
+python3 -I -B "$OUT/launch.py" --review
+```
+
+The master viewer and its locally served links are restricted to loopback. Use the separate camera-study launcher on macOS for the direct entry point. The optional `--draft` flag on the two viewer commands checks the layout against actual H00 and H01 diagnostic files and explicitly labels them as development results. The normal build requires every registered test trial.
