@@ -157,3 +157,52 @@ def test_inputs_cli_requires_rig_for_preview():
   )
   assert proc.returncode == 2
   assert '--preview requires --rig' in proc.stderr
+
+  proc2 = subprocess.run(
+    [sys.executable, '-m', 'openpilot.tools.surround_lab.inputs', '--device', 'REAR=0', '--width', '64', '--height', '48', '--detector', 'yolox.onnx'],
+    capture_output=True,
+    text=True,
+  )
+  assert proc2.returncode == 2
+  assert '--detector requires --preview' in proc2.stderr
+
+
+def test_preview_live_bev_tracker_and_sidecar_hud():
+  cams = {View.FRONT: fixture(View.FRONT, 0), View.LEFT: fixture(View.LEFT, 90)}
+  # Project a ground point in the left blind spot (-2 m behind, +3.2 m left) into LEFT camera pixels.
+  pt_bs = np.array([[-2.0, 3.2, 0.0]])
+  (u_bs,), (v_bs,), ok_bs = cams[View.LEFT].project(pt_bs)
+  assert ok_bs[0]
+  # And a vehicle 8 m ahead into FRONT camera pixels.
+  pt_fr = np.array([[8.0, 0.0, 0.0]])
+  (u_fr,), (v_fr,), ok_fr = cams[View.FRONT].project(pt_fr)
+  assert ok_fr[0]
+
+  def fake_detector(bgr):
+    # Distinguish cameras via constant BGR color tag used in _frame().
+    if int(bgr[0, 0, 0]) == 10:
+      return [{'label': 'car', 'confidence': 0.9, 'box': [float(u_fr - 6), float(v_fr - 10), float(u_fr + 6), float(v_fr)]}]
+    return [{'label': 'car', 'confidence': 0.85, 'box': [float(u_bs - 6), float(v_bs - 10), float(u_bs + 6), float(v_bs)]}]
+
+  p_plain = Preview(cams, display=lambda img: True)
+  p_bev = Preview(cams, display=lambda img: True, detector=fake_detector, bev_min_hits=2)
+
+  b1 = {View.FRONT: (1_000_000_000, _frame((10, 50, 50))), View.LEFT: (1_000_000_000, _frame((80, 50, 50)))}
+  b2 = {View.FRONT: (1_100_000_000, _frame((10, 50, 50))), View.LEFT: (1_100_000_000, _frame((80, 50, 50)))}
+  p_bev.render(b1)
+  assert len([t for t in p_bev.last_tracks if t.confirmed]) == 0
+  img_bev = p_bev.render(b2)
+  img_plain = p_plain.render(b2)
+
+  confirmed = [t for t in p_bev.last_tracks if t.confirmed]
+  assert len(confirmed) == 2
+  alert_kinds = {a['kind'] for a in p_bev.last_alerts}
+  assert 'front_conflict' in alert_kinds and 'blind_spot_left' in alert_kinds
+  # Bird's-eye panel differs because live BEV tracks + HUD banner are rendered onto it.
+  assert not np.array_equal(img_bev[214:616, 868:1270], img_plain[214:616, 868:1270])
+
+  # Empty batch resets live BEV state cleanly.
+  p_bev.render({})
+  assert p_bev.last_tracks == [] and p_bev.last_alerts == []
+  p_plain.close()
+  p_bev.close()

@@ -364,4 +364,27 @@ el('objectInfo').onclick=()=>{
   make('span',' · ',b);
   const cmlink=make('a','Markdown writeup',b);cmlink.href='results/surround/conflict-bev-report.md';
  }
+ if(RIG.bevGovernor){
+  const bg=RIG.bevGovernor;
+  make('h3','Zero-VLM 360° BEV Corridor-TTC yield governor (12 E/conflict + 8 E/control)',b);
+  make('p','Purely kinematic yield governor driven solely by confirmed bev.py tracks over [−2.0 s, 0.0 s]. Zero VLM, zero learned weights, advisory/offline only.',b);
+  const gwrap=make('div','',b);gwrap.className='tablewrap';
+  const gtable=make('table','',gwrap),ghead=gtable.createTHead().insertRow();
+  for(const name of ['Model','E/conflict clear+prog','Conflict ADE','Conflict 5 s err','E/control clear+prog','Control ADE'])make('th',name,ghead);
+  const gt=gtable.createTBody();
+  for(const m of ['Scarab','Scarab + BEV Yield (center)','Scarab + BEV Yield (forward_three)','Scarab + BEV Yield (all_seven)','Springbok','Springbok + BEV Yield (center)','Springbok + BEV Yield (forward_three)','Springbok + BEV Yield (all_seven)']){
+   const c=bg.groups.conflict?.[m],t=bg.groups.control?.[m];
+   if(!c||!t)continue;
+   const row=gt.insertRow();
+   row.insertCell().textContent=m;
+   row.insertCell().textContent=c.clear_and_progress+' / '+c.n;
+   row.insertCell().textContent=fmt(c.ade_m,2)+' m';
+   row.insertCell().textContent=fmt(c.endpoint_m,2)+' m';
+   row.insertCell().textContent=t.clear_and_progress+' / '+t.n;
+   row.insertCell().textContent=fmt(t.ade_m,2)+' m';
+  }
+  const glink=make('a','Download BEV governor report (JSON)',b);glink.href='results/surround/bev-governor-report.json';glink.download='bev-governor-report.json';
+  make('span',' · ',b);
+  const gmlink=make('a','Markdown writeup',b);gmlink.href='results/surround/bev-governor-report.md';
+ }
 };

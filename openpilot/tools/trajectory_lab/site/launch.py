@@ -11,7 +11,7 @@ from urllib.parse import unquote, urlsplit
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-STATIC = {'index.html', 'lab.css', 'camera.js', 'data.js', 'lab.js', 'surround.js', 'Blind-kit.zip', 'Surround-view.mp4', 'README.md'}
+STATIC = {'index.html', 'lab.css', 'camera.js', 'data.js', 'research.js', 'lab.js', 'surround.js', 'Blind-kit.zip', 'Surround-view.mp4', 'README.md'}
 TYPES = {'.js': 'text/javascript', '.mp4': 'video/mp4', '.jsonl': 'text/plain', '.md': 'text/plain', '.csv': 'text/csv'}
 
 

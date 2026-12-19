@@ -143,9 +143,13 @@ def main():
   p.add_argument('--height', type=int, required=True)
   p.add_argument('--rig', type=Path)
   p.add_argument('--preview', action='store_true')
+  p.add_argument('--detector', type=Path, help='Optional YOLOX-S ONNX path for live BEV track & sidecar HUD')
+  p.add_argument('--detector-threads', type=int, default=2)
   args = p.parse_args()
   if args.preview and not args.rig:
     p.error('--preview requires --rig')
+  if args.detector and not args.preview:
+    p.error('--detector requires --preview')
   mapping = assignment(args.device)
   formats = {v: Format(v, args.width, args.height) for v in mapping}
   preview = None
@@ -155,7 +159,12 @@ def main():
 
       rig = load_rig(args.rig)
       require(all(v in rig for v in mapping), 'rig is missing one or more assigned camera roles')
-      preview = Preview({v: rig[v] for v in mapping})
+      det = None
+      if args.detector:
+        from .detector import Detector
+
+        det = Detector(args.detector, args.detector_threads)
+      preview = Preview({v: rig[v] for v in mapping}, detector=det)
     info = relay(mapping, formats, args.seconds, preview=preview, announce=lambda x: print(x, flush=True))
   finally:
     if preview is not None:

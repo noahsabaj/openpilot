@@ -566,4 +566,70 @@ if(typeof RESEARCH!=='undefined' && RESEARCH && el('researchSection')){
     }
     addTable(card,['Cameras','360° ring recall','Med. error','Conflict sweeps','Cases hit','Sidecar alerts (non-fwd)'],brows);
   }
+
+  if(RESEARCH.studentV2){
+    const sv=RESEARCH.studentV2,card=make('div','',secEl);card.className='research-card';
+    const spN=sv.dataset_sp.total,v2N=sv.dataset_v2.total;
+    make('h3','5. Frozen Springbok vs Scarab (#1A, n='+spN+') & 20 Hz RGB + Scarab student (#1B, n='+v2N+')',card);
+    make('p','Matched 125-clip Springbok (16,384-d) vs Scarab (512-d) separability probes and 410-clip 20 Hz PyTorch RGB CNN + Scarab students trained on Apple Silicon MPS GPU (3-seed ensemble, zero test-set tuning).',card);
+    const rrows=[];
+    for(const [k,v] of Object.entries(sv.part_1a_probes)){
+      rrows.push([k,String(v.dim),'<0.2 ms',fmt(v.dev_stop_auc,3),fmt(v.test_auc.E_stop,3)+' / '+fmt(v.test_auc.E_moving_stop,3),fmt(v.test_auc.S_stop,3),fmt(v.test_auc.C_slow,3)]);
+    }
+    for(const [k,v] of Object.entries(sv.part_1b_students)){
+      rrows.push([k,v.params?v.params.toLocaleString():'Linear',v.cpu_latency_ms===null?'<0.2 ms':fmt(v.cpu_latency_ms,2)+' ms',fmt(v.dev_stop_auc,3),fmt(v.test_auc.E_stop,3)+' / '+fmt(v.test_auc.E_moving_stop,3),fmt(v.test_auc.S_stop,3),fmt(v.test_auc.C_slow,3)]);
+    }
+    addTable(card,['Variant','Dim / Params','CPU latency','Dev AUC','E AUC (all/mov)','S AUC','C slow AUC'],rrows);
+    const vmodels=['Scarab','Springbok','Scarab + Probe-'+spN+' (Moving)','Springbok + Probe-'+spN+' (Moving)','Scarab + '+v2N+' Moving Linear(h+p)','Scarab + 20Hz RGB-Narrow CNN Only','Scarab + 20Hz RGB-Narrow Student','Scarab + 20Hz RGB-UpperFOV Student'];
+    const vgroups=[['E/stop','stop'],['S/stop','stop'],['S/red_light','stop'],['E/depart','depart'],['C/fixed','ade']];
+    const vrows=[];
+    for(const m of vmodels){
+      const row=[m];
+      for(const [gk,kind] of vgroups){
+        const x=sv.highlights[gk]?.[m];
+        if(!x){row.push('—');continue;}
+        if(kind==='stop')row.push(fmt(x.ade_m)+' m ('+x.stop+'/'+x.n+')');
+        else if(kind==='depart')row.push(x.depart+'/'+x.n+' ('+fmt(x.ade_m)+' m)');
+        else row.push(fmt(x.ade_m)+' m ('+x.predicted_still+'/'+x.n+' still)');
+      }
+      vrows.push(row);
+    }
+    addTable(card,['Model','E/stop','S/stop','S/red_light','E/depart','C/fixed'],vrows);
+  }
+
+  if(RESEARCH.fusionAblation){
+    const fa=RESEARCH.fusionAblation,card=make('div','',secEl);card.className='research-card';
+    make('h3','6. Probe + Structured VLM agreement fusion ('+fa.total_cases+' cases)',card);
+    make('p','A priori moving-only gating combining Scarab’s 20 Hz probe with blind structured VLM intent (zero test-set tuning). Cuts false stills on C/fixed while keeping E/depart and E/green_light protected.',card);
+    const fmodels=['Scarab','Springbok','Scarab + VLM Moving-Only','Scarab + Probe + VLM Agree','Scarab + Probe + VLM Soft','Springbok + VLM Moving-Only','Springbok + Probe + VLM Agree','Springbok + Probe + VLM Soft'];
+    const fgroups=[['E/stop','stop'],['S/stop','stop'],['S/red_light','stop'],['E/depart','depart'],['E/conflict','cp'],['E/control','cp'],['C/fixed','ade']];
+    const frows=[];
+    for(const m of fmodels){
+      const row=[m];
+      for(const [gk,kind] of fgroups){
+        const x=fa.highlights[gk]?.[m];
+        if(!x){row.push('—');continue;}
+        if(kind==='stop')row.push(fmt(x.ade_m)+' m ('+x.stop+'/'+x.n+')');
+        else if(kind==='depart')row.push(x.depart+'/'+x.n+' ('+x.predicted_still+' still)');
+        else if(kind==='cp')row.push(x.clear_and_progress+'/'+x.n+' ('+fmt(x.ade_m)+' m)');
+        else row.push(fmt(x.ade_m)+' m ('+x.predicted_still+'/'+x.n+' still)');
+      }
+      frows.push(row);
+    }
+    addTable(card,['Model','E/stop','S/stop','S/red_light','E/depart','E/conflict','E/control','C/fixed'],frows);
+  }
+
+  if(RESEARCH.bevGovernor){
+    const bg=RESEARCH.bevGovernor,card=make('div','',secEl);card.className='research-card';
+    make('h3','7. Zero-VLM 360° BEV Corridor-TTC yield governor (E/conflict + E/control)',card);
+    make('p','Purely kinematic yield governor using confirmed bev.py tracks (zero VLM, zero learned weights). Lifts E/conflict clear+progress on both Scarab and Springbok while keeping E/control 8/8 regression-free.',card);
+    const gmodels=['Scarab','Scarab + BEV Yield (center)','Scarab + BEV Yield (forward_three)','Scarab + BEV Yield (all_seven)','Springbok','Springbok + BEV Yield (center)','Springbok + BEV Yield (forward_three)','Springbok + BEV Yield (all_seven)'];
+    const grows=[];
+    for(const m of gmodels){
+      const c=bg.groups.conflict?.[m],t=bg.groups.control?.[m];
+      if(!c||!t)continue;
+      grows.push([m,c.clear_and_progress+'/'+c.n,fmt(c.ade_m)+' m',fmt(c.endpoint_m)+' m',t.clear_and_progress+'/'+t.n,fmt(t.ade_m)+' m',t.predicted_still+'/'+t.n]);
+    }
+    addTable(card,['Model','E/conflict clear+prog','Conflict ADE','Conflict 5 s err','E/control clear+prog','Control ADE','Control still'],grows);
+  }
 }
