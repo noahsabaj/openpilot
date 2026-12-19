@@ -7,8 +7,10 @@ import math
 import numpy as np
 from PIL import Image
 
-from openpilot.tools.e2e_sim.camera_rig import SimBEVBridge, extract_upper_fov_rgb, rgb_to_openpilot_yuv6
-from openpilot.tools.e2e_sim.policies import _curvature_to_steer_norm, make_policy
+from openpilot.tools.e2e_sim.camera_rig import SimBEVBridge, detect_signal_color_from_rgb, extract_upper_fov_rgb, rgb_to_openpilot_yuv6
+from openpilot.tools.e2e_sim.policies import _curvature_to_steer_norm, encode_bev_tokens, make_policy
+from openpilot.tools.surround_lab.bev import EgoTrack
+from openpilot.tools.surround_lab.rig import View
 from openpilot.tools.e2e_sim.scenarios import DESIRE_TURN_LEFT, ScenarioSpec, UrbanWorldWrapper, build_eval25, build_train_specs
 
 
@@ -102,3 +104,35 @@ def test_scarab_policy_decodes_real_plan_and_hidden():
     assert math.isfinite(act.curvature_left_rad_m) and math.isfinite(act.accel_mps2)
   assert pol.last_hidden.shape == (512,)
   assert float(np.linalg.norm(pol.last_hidden)) > 0.0
+
+
+def test_beacon_visible_in_rgb():
+  spec = ScenarioSpec('smokeBeacon', 'signal_intersection', 205, 'SXS', traffic_density=0.0, target_speed_mps=11.0, max_steps=60, red_duration_s=15.0)
+  world = UrbanWorldWrapper(spec)
+  pol = make_policy('oracle')
+  try:
+    obs = world.reset()
+    pol.reset(spec)
+    best_red = 0.0
+    for _ in range(35):
+      sc = detect_signal_color_from_rgb(obs['rgb_road'], obs['rgb_wide'])
+      best_red = max(best_red, sc['red'])
+      act = pol.step(obs)
+      obs, done = world.step(act.steer_norm, act.throttle_brake)
+      if done:
+        break
+    assert best_red >= 25.0, f'Expected bright red beacon pixels >= 25.0, got {best_red:.1f}'
+  finally:
+    world.close()
+
+
+def test_encode_bev_tokens_corridor_and_closing():
+  lead = EgoTrack(1, 'vehicle', 10.0, 0.2, 6.0, 0.0, 10.002, 0.0, 0.95, 6, 0, True, (View.FRONT,))
+  adj = EgoTrack(2, 'vehicle', 10.0, -3.8, 6.0, 0.0, 10.698, 20.8, 0.95, 6, 0, True, (View.FRONT_RIGHT,))
+  toks, msk = encode_bev_tokens([adj, lead], max_k=12, ego_speed=13.0)
+  assert msk[0] and msk[1] and not msk[2]
+  # Nearest track is `lead` (range 10.002 < 10.698)
+  assert toks[0, 5] == 1.0
+  assert toks[1, 5] == 0.0
+  assert math.isclose(float(toks[0, 6]), (13.0 - 6.0) / 15.0, rel_tol=1e-4)
+  assert math.isclose(float(toks[0, 7]), (13.0 - 6.0) / 10.0, rel_tol=1e-4)

@@ -133,7 +133,7 @@ def build_train_specs(n_per_family: int = 4, base_seed: int = 1000) -> list[Scen
   rng = np.random.default_rng(base_seed)
   for i in range(n_per_family):
     s = base_seed + i * 10
-    specs.append(ScenarioSpec(f'trH{i}', 'highway_curve', s, 'SCSCS', 0.10, 13.0, 320))
+    specs.append(ScenarioSpec(f'trH{i}', 'highway_curve', s, 'SCSCS', 0.10, 13.0, 460))
     specs.append(
       ScenarioSpec(
         f'trL{i}',
@@ -173,7 +173,7 @@ def build_train_specs(n_per_family: int = 4, base_seed: int = 1000) -> list[Scen
         'SSS',
         0.0,
         12.0,
-        320,
+        480,
         stopped_lead_dist_m=float(rng.uniform(34.0, 52.0)) if i % 2 == 0 else None,
         cutin_dist_m=float(rng.uniform(34.0, 48.0)) if i % 2 == 1 else None,
       )
@@ -289,18 +289,32 @@ def _make_signal_beacon(engine, pos_xy: tuple[float, float], heading: float) -> 
   cm = CardMaker('beacon_housing')
   cm.setFrame(-0.9, 0.9, -0.55, 0.55)
   housing = root.attachNewNode(cm.generate())
-  housing.setColor(0.08, 0.08, 0.10, 1.0)
-  housing.setLightOff()
+  housing.setShaderOff(1)
+  housing.setLightOff(1)
+  housing.setMaterialOff(1)
+  housing.setTextureOff(1)
+  housing.setColor(0.08, 0.08, 0.10, 1.0, 1)
   housing.setTwoSided(True)
 
   bulb_cm = CardMaker('beacon_bulb')
   bulb_cm.setFrame(-0.55, 0.55, -0.40, 0.40)
-  bulb = root.attachNewNode(bulb_cm.generate())
-  bulb.setPos(0.0, -0.04, 0.0)
-  bulb.setLightOff()
-  bulb.setTwoSided(True)
-  bulb.setColor(1.0, 0.06, 0.04, 1.0)
-  return {'root': root, 'bulb': bulb}
+  bulb_pos = root.attachNewNode(bulb_cm.generate())
+  bulb_pos.setPos(0.0, 0.05, 0.0)
+  bulb_pos.setShaderOff(1)
+  bulb_pos.setLightOff(1)
+  bulb_pos.setMaterialOff(1)
+  bulb_pos.setTextureOff(1)
+  bulb_pos.setTwoSided(True)
+  bulb_pos.setColor(1.0, 0.06, 0.04, 1.0, 1)
+  bulb_neg = root.attachNewNode(bulb_cm.generate())
+  bulb_neg.setPos(0.0, -0.05, 0.0)
+  bulb_neg.setShaderOff(1)
+  bulb_neg.setLightOff(1)
+  bulb_neg.setMaterialOff(1)
+  bulb_neg.setTextureOff(1)
+  bulb_neg.setTwoSided(True)
+  bulb_neg.setColor(1.0, 0.06, 0.04, 1.0, 1)
+  return {'root': root, 'bulbs': (bulb_pos, bulb_neg)}
 
 
 class UrbanWorldWrapper:
@@ -506,7 +520,8 @@ class UrbanWorldWrapper:
         self.traffic_light.set_green()
     if self.beacon is not None:
       color = (1.0, 0.05, 0.04, 1.0) if st == 'red' else ((1.0, 0.85, 0.05, 1.0) if st == 'yellow' else (0.05, 0.95, 0.25, 1.0))
-      self.beacon['bulb'].setColor(*color)
+      for b in self.beacon['bulbs']:
+        b.setColor(*color, 1)
 
   def _step_npcs(self, ego_s: float, ego_speed: float) -> None:
     for item in self.custom_npcs:
@@ -591,11 +606,12 @@ class UrbanWorldWrapper:
     self.prev_s = max(self.prev_s, ego_s)
 
     if self.render_rgb:
+      # MetaDrive 0.5.0 RGBCamera.perceive(to_float=False) returns BGR; convert to true RGB.
       if self.single_cam:
         wide = self.env.engine.sensors['rgb_wide'].perceive(
           to_float=False, new_parent_node=ego.origin, position=[0.0, 0.0, 1.22], hpr=[0.0, 0.0, 0.0]
         )
-        wide_u8 = np.ascontiguousarray(wide, dtype=np.uint8)
+        wide_u8 = np.ascontiguousarray(wide[..., ::-1], dtype=np.uint8)
         road_u8 = wide_u8
         pair_yuv6 = np.zeros((2, 6, 128, 256), dtype=np.uint8)
         upper_rgb = extract_upper_fov_rgb(wide_u8)
@@ -606,8 +622,8 @@ class UrbanWorldWrapper:
         wide = self.env.engine.sensors['rgb_wide'].perceive(
           to_float=False, new_parent_node=ego.origin, position=[0.0, 0.0, 1.22], hpr=[0.0, 0.0, 0.0]
         )
-        road_u8 = np.ascontiguousarray(road, dtype=np.uint8)
-        wide_u8 = np.ascontiguousarray(wide, dtype=np.uint8)
+        road_u8 = np.ascontiguousarray(road[..., ::-1], dtype=np.uint8)
+        wide_u8 = np.ascontiguousarray(wide[..., ::-1], dtype=np.uint8)
         pair_yuv6 = np.stack([rgb_to_openpilot_yuv6(road_u8), rgb_to_openpilot_yuv6(wide_u8)], axis=0)
         upper_rgb = extract_upper_fov_rgb(wide_u8)
     else:

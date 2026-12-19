@@ -318,22 +318,31 @@ class HybridAutopilotPolicy(OpenpilotStockPolicy):
     return PolicyAction(steer, _accel_to_throttle_brake(accel, v), curv, accel, accel < -1.0, {'reason': reason, 'sig': sig})
 
 
-def encode_bev_tokens(tracks, max_k: int = 12) -> tuple[np.ndarray, np.ndarray]:
-  """Pack up to `max_k` nearest confirmed 360° BEV tracks into `(max_k, 9)` float32 tokens + bool mask."""
+def encode_bev_tokens(tracks, max_k: int = 12, ego_speed: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
+  """Pack up to `max_k` nearest confirmed 360° BEV tracks into `(max_k, 9)` float32 tokens + bool mask.
+
+  Includes pure-geometry `in_corridor`, `closing_speed`, and bounded `inv_ttc` for lane-specific braking.
+  """
   tokens = np.zeros((max_k, 9), dtype=np.float32)
   mask = np.zeros(max_k, dtype=bool)
   confirmed = sorted((t for t in tracks if t.confirmed), key=lambda t: float(t.range_m))[:max_k]
   for i, tr in enumerate(confirmed):
-    rad = math.radians(float(tr.bearing_deg))
+    x = float(tr.x)
+    y = float(tr.y)
+    vx = float(tr.vx)
+    vy = float(tr.vy)
+    in_corridor = 1.0 if (x > 1.0 and abs(y) <= 2.0) else 0.0
+    closing = max(0.0, float(ego_speed) - vx)
+    inv_ttc = min(2.0, closing / max(1.0, x)) if (x > 1.0 and ego_speed > vx) else 0.0
     tokens[i] = (
-      float(tr.x) / 45.0,
-      float(tr.y) / 20.0,
-      float(tr.vx) / 15.0,
-      float(tr.vy) / 10.0,
+      x / 45.0,
+      y / 10.0,
+      vx / 15.0,
+      vy / 10.0,
       float(tr.range_m) / 45.0,
-      math.sin(rad),
-      math.cos(rad),
-      1.0 if tr.tag == 'vehicle' else 0.0,
+      in_corridor,
+      closing / 15.0,
+      inv_ttc,
       float(min(int(tr.hits), 10)) / 10.0,
     )
     mask[i] = True
