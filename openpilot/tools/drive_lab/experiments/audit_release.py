@@ -1,0 +1,143 @@
+"""Final integrity audit. Fail if cohorts overlap, a run is missing, or a result differs from its evidence."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import cv2
+
+from e2e_planner.causal import checksum
+
+from .aggregate import aggregate, read, require
+
+ROOT = Path("experiments/run")
+SITE = Path("../../outputs/Drive-Lab")
+RESULTS = SITE / "results"
+
+
+def test_cohorts():
+    groups = {}
+
+    def enroll(key, rows):
+        seeds = {s["seed"] for s in rows}
+        require(len(seeds) == len(rows), "repeated seed in " + key)
+        for k, other in groups.items():
+            require(not seeds & other, "overlapping " + k + " and " + key)
+        groups[key] = seeds
+
+    enroll("original_dagger", [{"seed": 1000 + 10 * j + i} for j in range(4) for i in range(5)])
+    enroll("training", read(ROOT / "road/train.json")["scenes"])
+    enroll("additional_training", read(ROOT / "camera-training/scenes.json")["seeds"])
+    enroll("development", read(ROOT / "screen/road_r0/dev/design.json")["scenes"])
+    for i in range(1, 4):
+        require(
+            {s["seed"] for s in read(ROOT / f"screen/road_r{i}/dev/design.json")["scenes"]} == groups["development"],
+            "screen differed",
+        )
+    enroll("qualification", read(ROOT / "qualification/base/design.json")["scenes"])
+    require(
+        {s["seed"] for s in read(ROOT / "qualification/adapted/design.json")["scenes"]} == groups["qualification"],
+        "qualification differed",
+    )
+    for name in ("legacy", "holdout"):
+        enroll(name, read(ROOT / name / "design.json")["scenes"])
+    require(min(groups["holdout"]) >= 20000 and len(groups["holdout"]) == 140, "holdout not isolated")
+    return {k: len(v) for k, v in groups.items()}
+
+
+def verify_video(p, expected):
+    reader = cv2.VideoCapture(str(p))
+    try:
+        require(reader.isOpened(), "unreadable recording")
+        facts = dict(
+            width=round(reader.get(cv2.CAP_PROP_FRAME_WIDTH)),
+            height=round(reader.get(cv2.CAP_PROP_FRAME_HEIGHT)),
+            fps=round(reader.get(cv2.CAP_PROP_FPS), 4),
+            frames=round(reader.get(cv2.CAP_PROP_FRAME_COUNT)),
+        )
+        require(
+            facts["width"] == 1280 and facts["height"] == 800 and facts["fps"] == 5 and facts["frames"] == expected,
+            "incorrect recording",
+        )
+        for frame in (0, expected // 2, expected - 1):
+            reader.set(cv2.CAP_PROP_POS_FRAMES, frame)
+            ok, pix = reader.read()
+            require(ok and pix.std() > 8.0, "invalid frame")
+        return facts
+    finally:
+        reader.release()
+
+
+def validate_release():
+    cv2.setNumThreads(1)
+    study = test_cohorts()
+    chosen = read(ROOT / "qualification/selection.json")
+    expected = checksum(Path(chosen["checkpoint"]))
+    require(expected == chosen["sha256"], "wrong checkpoint")
+    media = {}
+    counts = {}
+    for label in ("legacy", "holdout"):
+        result = aggregate(ROOT / label)
+        current = RESULTS / "sim" / label
+        require(read(current / "results.json") == result, "online and recomputed report differ")
+        require(result["checkpoint_sha256"] == expected, "unexpected model")
+        require(result["design_sha256"] == checksum(current / "design.json"), "wrong registration")
+        counts[label] = result["episodes"]
+        for entry in result["rows"]["seven"]:
+            if "video" not in entry:
+                continue
+            file = SITE / "media" / label / entry["video"]
+            require(checksum(file) == entry["video_sha256"], "wrong trial video")
+            media[entry["video"]] = verify_video(file, (entry["steps"] + 3) // 4)
+    require(counts == {"legacy": 50, "holdout": 560} and len(media) == 7, "missing simulation results")
+    ref = read(RESULTS / "provenance/snapshot.json")
+    require(sum(x["cases"] for x in ref["seals"].values()) == 125, "changed historical suite")
+    for name, value in ref["checkpoints"].items():
+        require(checksum(Path("e2e_planner") / name) == value, "historical checkpoint changed")
+    motion = read(RESULTS / "shadow/causal-verification.json")
+    require(motion["unchanged_decisions"] == motion["flipped_outcomes"] == 93, "target test failed")
+    exposure = read(RESULTS / "shadow/past-ring.json")
+    require(
+        exposure["excluded_after_decision"] == 60 and all(r["latest_age_ms"] >= 0 for r in exposure["cases"].values()),
+        "future exposure",
+    )
+    depth = read(RESULTS / "surround/depth/test_continuous.json")
+    require(depth["logs"] == 20 and depth["counts"] == {"sweeps": 500}, "missing camera groups")
+    sectors = read(RESULTS / "surround/depth/sectors.json")["sectors"]
+    require(sectors["all"]["all_seven"] == depth["metrics"]["depth"]["matched"], "direction mismatch")
+    vehicle = read(RESULTS / "forester/passive-corpus.json")
+    require(
+        vehicle["control"] == "noOutput" and vehicle["transmitted_frames"] == vehicle["controls_allowed_samples"] == 0,
+        "passive configuration mismatch",
+    )
+    require(
+        not any(k in vehicle for k in ("segments_data", "carVin", "serial", "vin", "file")), "unexpected vehicle data in viewer"
+    )
+    require(
+        vehicle["recorded_interface_modes"] == {"elm327": 30000} and vehicle["updates"]["valid"] == 299646, "recording mismatch"
+    )
+    extra = read(RESULTS / "provenance/additional-forecasts.json")
+    require(extra["seal"]["sha256"] == checksum(ROOT / "new_roads/forecasts.json"), "forecast receipt differs")
+    require(extra["seal"]["n"] + len(extra["exclusions"]) == extra["total"] == 38, "incomplete extra cases")
+    web = read(ROOT / "viewer/qa-final.json")
+    require(not web["issues"] and web["scenarios"] == 140 and web["videos"] == 7, "browser QA not complete")
+    payload = dict(
+        through_commit=subprocess.check_output(["git", "-C", "openpilot", "rev-parse", "HEAD"], text=True).strip(),
+        cohorts=study,
+        episodes=counts,
+        model_sha256=expected,
+        videos=media,
+        browser=web,
+        road_predictions=extra["seal"]["n"],
+        verified_camera_groups=depth["counts"]["sweeps"],
+        recorded_inputs=sum(x["cases"] for x in ref["seals"].values()),
+        controls_sent=0,
+    )
+    (RESULTS / "provenance/release.json").write_text(json.dumps(payload, indent=2) + "\n")
+    print(json.dumps(payload, indent=2))
+
+
+if __name__ == "__main__":
+    validate_release()

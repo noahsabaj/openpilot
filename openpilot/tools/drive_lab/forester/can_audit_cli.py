@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import time
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
@@ -18,7 +19,7 @@ import numpy as np
 
 ADV = Path(__file__).resolve().parents[1]
 from .corpus import files, packets
-from .passive import validated
+from .passive import validated, local_path
 
 LOW_SPEED_MPS = 39.0 * 0.44704  # 17.43456 m/s (39 mph Subaru EyeSight threshold)
 
@@ -113,20 +114,39 @@ def _safe_pct(vals, q):
     return round(float(np.percentile(vals, q)), 3) if vals else None
 
 
+def write_result(path, text, private):
+    if private:
+        if path.is_symlink() or path.exists():
+            raise ValueError("local report already exists")
+        with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as f:
+            f.write(text)
+    else:
+        path.write_text(text)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--public-corpus", type=Path, default=None)
     p.add_argument("rlogs", nargs="*", type=Path)
-    p.add_argument("--out", type=Path, default=ADV / "../../outputs/Drive-Lab/results/forester")
+    p.add_argument("--out", type=Path)
     p.add_argument("--jobs", type=int, default=4)
     args = p.parse_args()
 
+    private = args.public_corpus is None
+    if args.out is None:
+        args.out = (ADV / "private" / "forester") if private else ADV / "../../outputs/Drive-Lab/results/forester"
+    if private and args.out.resolve().is_relative_to((ADV / "../../outputs/Drive-Lab").resolve()):
+        p.error("Save private reports outside the viewer")
+    if not 1 <= args.jobs <= 16:
+        p.error("Choose between 1 and 16 workers")
     t0 = time.time()
     if args.public_corpus is not None and args.rlogs:
         p.error("Select one data source")
     if args.public_corpus is not None:
         entries = [(i, path, True) for i, path in files(args.public_corpus)]
     elif args.rlogs:
+        if len({local_path(x) for x in args.rlogs}) != len(args.rlogs):
+            p.error("Duplicate recording")
         entries = [(i, path, False) for i, path in enumerate(args.rlogs)]
     else:
         p.error("Specify --public-corpus <dir> or one or more .rlog/.zst files")
@@ -220,9 +240,11 @@ def main():
         "elapsed_s": round(time.time() - t0, 2),
     }
 
-    args.out.mkdir(parents=True, exist_ok=True)
+    args.out.mkdir(mode=0o700 if private else 0o755, parents=True, exist_ok=True)
     name = "public-audit-report" if args.public_corpus is not None else "local-audit-report"
-    (args.out / f"{name}.json").write_text(json.dumps(report, indent=2) + "\n")
+    if private and any((args.out / (name + suffix)).exists() for suffix in (".md", ".json")):
+        p.error("Local reports already exist. Choose a fresh directory.")
+    write_result(args.out / f"{name}.json", json.dumps(report, indent=2, allow_nan=False) + "\n", private)
 
     lines = [
         "# 2023 Subaru Forester Sport Passive CAN Readiness Audit",
@@ -245,9 +267,16 @@ def main():
     lines += ["", "## Speed-Regime Steering Requests", "", "| Bucket | Count |", "|---|---:|"]
     for k, v in sorted(low_spd.items()):
         lines.append(f"| `{k}` | {v:,} |")
-    (args.out / f"{name}.md").write_text("\n".join(lines) + "\n")
-    print(f"Wrote {args.out / (name + '.json')} and .md in {report['elapsed_s']}s")
+    write_result(args.out / f"{name}.md", "\n".join(lines) + "\n", private)
+    print(f"Saved {name} as JSON and Markdown in {report['elapsed_s']}s")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as exc:
+        raise SystemExit(
+            "Recording or report rejected ("
+            + type(exc).__name__
+            + "). Check the offline profile, input integrity and output directory."
+        ) from None

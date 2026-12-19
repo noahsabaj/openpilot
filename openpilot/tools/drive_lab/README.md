@@ -171,3 +171,11 @@ python3 -I -B "$OUT/launch.py" --review
 ```
 
 The master viewer and its locally served links are restricted to loopback. Use the separate camera-study launcher on macOS for the direct entry point. The optional `--draft` flag on the two viewer commands checks the layout against actual H00 and H01 diagnostic files and explicitly labels them as development results. The normal build requires every registered test trial.
+
+## Outputs and acceptance checks
+
+Use `"$PY" -m experiments.selection_report` after checkpoint selection and `"$PY" -m experiments.audit_release` after generating the complete local viewer. The final audit enforces disjoint seeds, verifies every stored rollout summary and trace against its registration, decodes sample video frames, verifies original hashes and checks the public replay against the passive interface configuration.
+
+The optional private CAN audit defaults to `private/forester` and refuses to save private reports or individual traces under the local site. Local JSON and Markdown files are owner-only and write-once. For one or more already-recorded Sport segments, pass each as a positional argument to `forester.can_audit_cli` in the separate opendbc interpreter. All participating recordings must have consistent passive configuration and firmware evidence. Unsupported recordings are rejected without fallback.
+
+The synthetic trial runner can resume using the original folder and exact model hash. The optional `--case` and `--arm` flags run subsets of the already registered design. Final aggregation refuses missing, extra or altered trajectories. Timings and descriptive comparisons are specific to the tested Mac, renderer, simulated traffic and video sampling rates.

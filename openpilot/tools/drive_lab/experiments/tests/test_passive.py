@@ -63,6 +63,16 @@ class PassiveTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "car parameters"):
             passive.validated(p)
 
+    def test_extra_audit_private_file(self):
+        from forester.can_audit_cli import write_result
+
+        path = self.root / "private.md"
+        write_result(path, "aggregate only", True)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        with self.assertRaises(ValueError):
+            write_result(path, "replacement", True)
+        self.assertEqual(path.read_text(), "aggregate only")
+
     def test_write_once_and_permissions(self):
         p = self.root / "result.json"
         passive.write_report(p, {"n": 3})

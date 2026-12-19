@@ -91,7 +91,9 @@ def firmware(cp):
     return {
         "camera_signature": [x.hex() for _, x in matches],
         "camera_responses": len(cams),
-        "ecu_groups": sorted({str(f.ecu) for f in cp.carFw if str(f.ecu) in {"eps", "fwdCamera", "engine", "transmission", "abs"}}),
+        "ecu_groups": sorted(
+            {str(f.ecu) for f in cp.carFw if str(f.ecu) in {"eps", "fwdCamera", "engine", "transmission", "abs"}}
+        ),
     }
 
 
@@ -342,6 +344,9 @@ def main():
     args = p.parse_args()
     try:
         public = bool(args.public_corpus)
+        if args.out and (not public or args.trace):
+            viewer = (Path(__file__).resolve().parents[1] / "../../outputs/Drive-Lab").resolve()
+            require(not args.out.resolve().is_relative_to(viewer), "save traces and private data outside the browser viewer")
         require(not (public and args.service_report), "service sheet must be paired with a local recording")
         service = read_service(args.service_report) if args.service_report else None
         inputs = [r for _, r in files(args.public_corpus)] if public else args.forester_rlog
