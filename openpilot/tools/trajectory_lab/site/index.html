@@ -5,7 +5,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data:; media-src 'self' file:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>Drive Lab · Recorded road research</title>
 <link rel="icon" href="data:,"><link rel="stylesheet" href="lab.css">
-<script defer src="data.js"></script><script defer src="camera.js"></script>
+<script defer src="data.js"></script><script defer src="camera.js"></script><script defer src="research.js"></script>
 <script defer src="lab.js"></script><script defer src="surround.js"></script>
 </head><body>
 <header><div class="shell bar">
@@ -76,6 +76,7 @@
 <h2>How to add a model</h2>
 <p>Download the blind kit. It contains only past-image cards, a common prompt and blank templates. Keep results hidden until forecasts are saved. Supply one full study or all studies at once. Use <b>Compare a CSV</b> on the Benchmark tab. Imported predictions remain in this tab and clear when you reload. Choose the same button again to export the comparison.</p>
 <p>While the player has focus, press space to toggle playback and the left or right arrow to step by a frame. Shift with an arrow changes cases. On the panorama, the arrow keys turn the view.</p>
+<div id="researchSection" hidden></div>
 <h2>Audit the experiment</h2>
 <div id="audit"></div>
 <p>The private benchmark in the social post has no verified one-to-one mapping to these recordings or criteria. These are original open-loop rules. They cannot establish crash avoidance, safe operation, or the relative safety of any driver-assistance system.</p>

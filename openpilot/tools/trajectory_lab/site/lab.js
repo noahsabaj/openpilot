@@ -469,3 +469,101 @@ for(const [code,task] of Object.entries(STUDIES)){
     const a=make('a',caption,line);a.href='results/'+code+'/'+filename;
   }
 }
+
+if(typeof RESEARCH!=='undefined' && RESEARCH && el('researchSection')){
+  const secEl=el('researchSection');
+  secEl.hidden=false;
+  make('h2','Follow-up studies & ablations',secEl);
+  make('p','Offline diagnostic and modeling extensions evaluated against the same sealed C (32), E (61), and S (32) splits without modifying any original receipts or ground-truth files.',secEl);
+
+  if(RESEARCH.reports?.length){
+    const bar=make('div','',secEl);bar.className='research-links';
+    for(const r of RESEARCH.reports){
+      const sp=make('span','',bar);
+      const am=make('a',r.title+' (MD)',sp);am.href=r.md;
+      make('span',' · ',sp);
+      const aj=make('a','JSON',sp);aj.href=r.json;
+    }
+  }
+
+  const addTable=(parent,cols,rows)=>{
+    const wrap=make('div','',parent);wrap.className='tablewrap';
+    const tbl=make('table','',wrap),hd=tbl.createTHead().insertRow();
+    for(const c of cols)make('th',c,hd);
+    const tb=tbl.createTBody();
+    for(const r of rows){
+      const tr=tb.insertRow();
+      for(const v of r)tr.insertCell().textContent=v;
+    }
+  };
+
+  if(RESEARCH.stopAudit){
+    const card=make('div','',secEl);card.className='research-card';
+    make('h3','1. Stop & red-light root cause + internal ONNX heads',card);
+    make('p','Scarab already detects stopped leads (lead_prob 0.993–1.000 on S08/S15/S17/S24), but predicts the lead continuing forward while meta.brake_press stays low (0.01–0.16). On AV2 inputs, the wide view is monochrome and 4/11 S/red_light signals sit outside the narrow color crop.',card);
+    const hc=RESEARCH.stopAudit.headsCases;
+    if(hc && Object.keys(hc).length){
+      const hrows=[];
+      for(const [cid,info] of Object.entries(hc)){
+        const sc=info.scarab;if(!sc)continue;
+        hrows.push([cid,fmt(info.obs_x5_m,1)+' m',fmt(sc.plan_x5_m,1)+' m',fmt(sc.lead_prob_t0_t2_t4[0],3),fmt(sc.lead_t0_xyva[0],1)+' m @ '+fmt(sc.lead_t0_xyva[2],1)+' m/s',fmt(sc.meta_brake_press_0_2_4[0],3)]);
+      }
+      addTable(card,['Case','Obs x5','Scarab x5','lead_prob','Lead t0 (x, v)','meta.brake_press'],hrows);
+    }
+  }
+
+  if(RESEARCH.probe){
+    const pr=RESEARCH.probe,card=make('div','',secEl);card.className='research-card';
+    make('h3','2. Frozen-Scarab stop & deceleration probe ('+pr.dataset.train_n+' disjoint train / '+pr.dataset.dev_n+' dev)',card);
+    make('p','Lightweight linear/MLP probes fit strictly on disjoint AV2 train/ clips (zero overlap with C, E, S, or R01–R20) and calibrated on probe_dev only. Confirms stop/decel intent is linearly readable from Scarab’s frozen 512-d hidden state.',card);
+    const pmodels=['Scarab','Springbok','Scarab + Linear(hidden+parsed)','Scarab + Moving Linear(hidden_512)','Scarab + Moving Linear(hidden+parsed)'];
+    const pgroups=[['E/stop','stop'],['S/stop','stop'],['S/red_light','stop'],['E/depart','depart'],['C/fixed','ade']];
+    const prows=[];
+    for(const m of pmodels){
+      const row=[m];
+      for(const [gk,kind] of pgroups){
+        const v=pr.highlights[gk]?.[m];
+        if(!v){row.push('—');continue;}
+        if(kind==='stop')row.push(fmt(v.ade_m)+' m ('+v.stop+'/'+v.n+')');
+        else if(kind==='depart')row.push(v.depart+'/'+v.n+' ('+fmt(v.ade_m)+' m)');
+        else row.push(fmt(v.ade_m)+' m ('+v.predicted_still+'/'+v.n+' still)');
+      }
+      prows.push(row);
+    }
+    addTable(card,['Model','E/stop (ADE, pass)','S/stop (ADE, pass)','S/red_light (ADE, pass)','E/depart (pass, ADE)','C/fixed (ADE, still)'],prows);
+  }
+
+  if(RESEARCH.structuredIntent){
+    const si=RESEARCH.structuredIntent,card=make('div','',secEl);card.className='research-card';
+    make('h3','3. 125-case blind VLM hybrids: structured intent (STOP / DEPART / YIELD / CRUISE)',card);
+    make('p','Zero-API-cost blind Gemini pass predicting discrete intent, stopping distance, and decel directly from past-only cards, compared against standalone openpilot and prior coordinate-only VLM hybrids.',card);
+    const smodels=['Scarab','Springbok','Scarab + Intent STOP (1.5)','Scarab + Intent STOP+YIELD (dist)','Springbok + Intent STOP (1.5)','Springbok + Intent STOP+YIELD (dist)','Scarab + Gemini STOP (coord 1.5)','Scarab + ChatGPT STOP (coord 1.5)'];
+    const sgroups=[['E/stop','stop'],['S/stop','stop'],['S/red_light','stop'],['E/depart','depart'],['E/conflict','cp'],['C/fixed','ade']];
+    const srows=[];
+    for(const m of smodels){
+      const row=[m];
+      for(const [gk,kind] of sgroups){
+        const v=si.highlights[gk]?.[m];
+        if(!v){row.push('—');continue;}
+        if(kind==='stop')row.push(fmt(v.ade_m)+' m ('+v.stop+'/'+v.n+')');
+        else if(kind==='depart')row.push(v.depart+'/'+v.n+' ('+v.predicted_still+' still)');
+        else if(kind==='cp')row.push(v.clear_and_progress+'/'+v.n+' ('+fmt(v.ade_m)+' m)');
+        else row.push(fmt(v.ade_m)+' m ('+v.predicted_still+'/'+v.n+' still)');
+      }
+      srows.push(row);
+    }
+    addTable(card,['Model','E/stop','S/stop','S/red_light','E/depart','E/conflict','C/fixed'],srows);
+  }
+
+  if(RESEARCH.conflictBev){
+    const cb=RESEARCH.conflictBev,card=make('div','',secEl);card.className='research-card';
+    make('h3','4. 360° surround BEV sidecar on E/conflict ('+cb.cases_count+' AV2 scenes, 10 Hz)',card);
+    make('p','Passive YOLOX-S ground-plane BEV tracking over [−2.0 s, 0.0 s] across all 12 E/conflict clips. Side/rear cameras add +24.0 pp 360° ring recall over forward-three and catch rear-closing E59 2.0 s early.',card);
+    const brows=[];
+    for(const [id,lbl] of [['center','Front center'],['forward_three','Three forward'],['forward_plus_rear','Forward + rear'],['all_seven','All seven']]){
+      const x=cb.pooled[id];
+      brows.push([lbl,fmt(100*x.recall,1)+'% ('+x.matched_observations+'/'+x.gt_observations+')',x.median_loc_error_m===null?'—':fmt(x.median_loc_error_m)+' m',x.conflict_sweeps_matched+'/'+x.conflict_sweeps_present,x.conflict_cases_detected+'/'+cb.cases_count,x.window_alerts_total+' ('+x.window_non_forward_alerts+' nf)']);
+    }
+    addTable(card,['Cameras','360° ring recall','Med. error','Conflict sweeps','Cases hit','Sidecar alerts (non-fwd)'],brows);
+  }
+}

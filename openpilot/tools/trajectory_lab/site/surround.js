@@ -343,4 +343,25 @@ el('objectInfo').onclick=()=>{
   make('span',' · ',b);
   const slink=make('a','Bridge-clip tracker report',b);slink.href='results/surround/bev-report.json';slink.download='bev-report.json';
  }
+ if(RIG.conflictBev){
+  const cb=RIG.conflictBev;
+  make('h3','12-case E/conflict 7-camera BEV sidecar (−2.0 s to 0.0 s at 10 Hz)',b);
+  make('p','Tracks conflicting actors and surrounding traffic across all '+cb.cases_count+' E/conflict AV2 scenes before decision time. Advisory only; no vehicle control.',b);
+  const cwrap=make('div','',b);cwrap.className='tablewrap';
+  const ctable=make('table','',cwrap),chead=ctable.createTHead().insertRow();
+  for(const name of ['Cameras','Ring recall','Med. error','Conflict sweeps','Cases hit','Sidecar alerts (non-fwd)'])make('th',name,chead);
+  const ct=ctable.createTBody();
+  for(const [id,txt]of [['center','Front center'],['forward_three','Three forward'],['forward_plus_rear','Forward + rear pair'],['all_seven','All seven']]){
+   const row=ct.insertRow(),x=cb.pooled[id];
+   row.insertCell().textContent=txt;
+   row.insertCell().textContent=fmt(100*x.recall,1)+'% ('+x.matched_observations+'/'+x.gt_observations+')';
+   row.insertCell().textContent=x.median_loc_error_m===null?'—':fmt(x.median_loc_error_m,2)+' m';
+   row.insertCell().textContent=x.conflict_sweeps_matched+' / '+x.conflict_sweeps_present;
+   row.insertCell().textContent=x.conflict_cases_detected+' / '+cb.cases_count;
+   row.insertCell().textContent=x.window_alerts_total+' ('+x.window_non_forward_alerts+')';
+  }
+  const clink=make('a','Download E/conflict BEV report (JSON)',b);clink.href='results/surround/conflict-bev-report.json';clink.download='conflict-bev-report.json';
+  make('span',' · ',b);
+  const cmlink=make('a','Markdown writeup',b);cmlink.href='results/surround/conflict-bev-report.md';
+ }
 };

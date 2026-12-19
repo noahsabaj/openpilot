@@ -100,6 +100,11 @@ details p,.reading p{margin-top:12px;line-height:1.6}
 .reading ul{padding-left:1.2em}
 .reading li{margin:8px 0}
 .reading strong,.reading b{color:var(--ink)}
+.research-card{background:var(--card);border:1px solid var(--edge);border-radius:14px;padding:16px var(--pad);margin:14px 0}
+.research-card h3{margin:0 0 8px;color:var(--ink)}
+.research-card p{margin:8px 0 12px;font-size:14px}
+.research-card td,.research-card th{padding:7px 12px;font-size:13px}
+.research-links{display:flex;flex-wrap:wrap;gap:8px 16px;margin:10px 0 6px;font-size:13.5px}
 footer{border-top:1px solid var(--edge);margin-top:28px!important;padding:20px 0 36px;color:var(--muted);font-size:12.5px;flex-wrap:wrap}
 #rigPlayer{padding:15px}
 #dual{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,1fr);gap:12px}
