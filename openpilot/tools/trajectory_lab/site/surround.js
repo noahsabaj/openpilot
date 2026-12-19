@@ -133,6 +133,40 @@ function drawBird(){
  c.beginPath();const dir=(heading-90)*Math.PI/180;c.arc(0,0,46,dir-.72,dir+.72);c.strokeStyle='#71f8d9';c.lineWidth=6;c.stroke();
  c.beginPath();c.moveTo(0,-24);c.lineTo(16,21);c.lineTo(0,11);c.lineTo(-16,21);c.closePath();c.fillStyle='#78f6de';c.fill();
  c.restore();
+ const bev=RIG.bevOverlay?.frames?.[idx];
+ if(bev && el('showBev')?.checked){
+  const ppm=size/24,toX=y=>r-y*ppm,toY=x=>r-x*ppm;
+  c.save();
+  // Blind-spot zones (x in [-8, 2.5], |y| in [1.6, 5.5]) and rear corridor (|y| <= 2.2, x < -1).
+  c.setLineDash([5,4]);c.lineWidth=1.5;c.strokeStyle='#ffcc8070';
+  for(const sign of [1,-1]){
+   const x1=toX(sign*5.5),x2=toX(sign*1.6),y1=toY(2.5),y2=toY(-8.0);
+   c.strokeRect(Math.min(x1,x2),y1,Math.abs(x2-x1),y2-y1);
+  }
+  c.strokeStyle='#ff8a7a70';
+  c.strokeRect(toX(2.2),toY(-1.0),4.4*ppm,toY(-12.0)-toY(-1.0));
+  c.setLineDash([]);
+  for(const tr of bev.tracks){
+   const px=toX(tr.y),py=toY(tr.x);
+   if(tr.alerts.length){
+    c.beginPath();c.arc(px,py,15,0,Math.PI*2);c.strokeStyle='#ff8a7a';c.lineWidth=3;c.stroke();
+   }else if(tr.nf){
+    c.beginPath();c.arc(px,py,12,0,Math.PI*2);c.setLineDash([3,3]);c.strokeStyle='#ffe29a';c.lineWidth=2;c.stroke();c.setLineDash([]);
+   }
+   c.beginPath();c.arc(px,py,tr.tag==='vehicle'?8:6,0,Math.PI*2);
+   c.fillStyle=tr.tag==='vehicle'?'#65f6d6':'#ffcc80';c.fill();
+   c.strokeStyle='#061816';c.lineWidth=2;c.stroke();
+   c.font='600 13px system-ui';c.textAlign='left';c.fillStyle='#eafaf8';
+   c.fillText('T'+tr.id+(tr.nf?'*':''),px+11,py+4);
+  }
+  const labels={front_conflict:'Front corridor',blind_spot_left:'Blind spot L',blind_spot_right:'Blind spot R',rear_approach:'Rear approach'};
+  const active=[...new Set(bev.alerts.map(a=>labels[a.kind]||a.kind))];
+  const summary='BEV · '+bev.tracks.length+' tracks · '+(active.length?active.join(' · '):'Clear');
+  c.fillStyle='#06141ae0';c.fillRect(10,size-38,size-20,28);
+  c.font='600 15px system-ui';c.textAlign='left';c.fillStyle=active.length?'#ffb4a6':'#96eedb';
+  c.fillText(summary,20,size-19);
+  c.restore();
+ }
 }
 function drawStrip(){
  const W=strip.width,H=strip.height,g=strip.getContext('2d');
@@ -245,6 +279,7 @@ el('expandBird').onclick=()=>{
 };
 if(!detection){el('detectionTools').hidden=true;}
 el('showObjects').onchange=()=>renderRig();
+if(el('showBev'))el('showBev').onchange=()=>renderRig();
 el('objectInfo').onclick=()=>{
  v.pause();const b=showModal('How much did the extra cameras add?');
  make('p','This clip uses a separate YOLOX-S detector on the camera images. A box is a detection. It can miss or misidentify objects. The panorama hides some duplicate boxes across overlapping views. Raw feeds and scores keep their original detections. Seams can still show duplicates.',b);
@@ -283,5 +318,29 @@ el('objectInfo').onclick=()=>{
   const line=(label,x)=>label+': +'+fmt(x.gain_pp,1)+' pp (95% CI '+fmt(x.recording_bootstrap_95_pp[0],1)+' to '+fmt(x.recording_bootstrap_95_pp[1],1)+' pp, '+x.gains_in+'/'+rs.records+' logs)';
   make('p',line('Rear pair vs forward three',inc.rear_pair)+' · '+line('Side pair vs forward+rear',inc.side_pair)+' · '+line('Rear+sides vs forward three',inc.sides_and_rear)+'.',b);
   const rlink=make('a','Download the 20-recording summary',b);rlink.href='results/surround/ring-summary.json';rlink.download='ring-summary.json';
+ }
+ if(RIG.bevRing){
+  const br=RIG.bevRing;
+  make('h3','20-recording BEV fusion study (360° 3–35 m ring)',b);
+  make('p','Single-sweep flat-ground bottom-center projection across '+br.records+' disjoint AV2 recordings (includes occluded actors; no velocity tracking across 2 s spacing).',b);
+  const bwrap=make('div','',b);bwrap.className='tablewrap';
+  const btable=make('table','',bwrap),bhead=btable.createTHead().insertRow();
+  for(const name of ['Cameras','Raw hits','Fused','Collapsed','Recall','Med. error'])make('th',name,bhead);
+  const bt=btable.createTBody();
+  for(const [id,txt]of [['center','Front center'],['forward_three','Three forward'],['forward_plus_rear','Forward + rear pair'],['all_seven','All seven']]){
+   const row=bt.insertRow(),x=br.layouts[id];
+   row.insertCell().textContent=txt;
+   row.insertCell().textContent=x.raw_ground_hits;
+   row.insertCell().textContent=x.fused_objects;
+   row.insertCell().textContent=x.dedup_removed+' ('+fmt(100*x.dedup_rate,1)+'%)';
+   row.insertCell().textContent=fmt(100*x.recall,1)+'% ('+x.matched_observations+'/'+x.gt_observations+')';
+   row.insertCell().textContent=x.median_loc_error_m===null?'—':fmt(x.median_loc_error_m,2)+' m';
+  }
+  const binc=br.increments;
+  const bline=(lbl,v)=>lbl+': +'+fmt(v.gain_pp,1)+' pp ('+v.gains_in+'/'+br.records+' logs)';
+  make('p',bline('Rear pair vs forward three',binc.rear_pair)+' · '+bline('Side pair vs forward+rear',binc.side_pair)+' · '+bline('Rear+sides vs forward three',binc.sides_and_rear)+'.',b);
+  const blink=make('a','Download BEV ring report',b);blink.href='results/surround/bev-ring-report.json';blink.download='bev-ring-report.json';
+  make('span',' · ',b);
+  const slink=make('a','Bridge-clip tracker report',b);slink.href='results/surround/bev-report.json';slink.download='bev-report.json';
  }
 };

@@ -20,6 +20,7 @@ FORWARD_ROLES = frozenset({View.FRONT, View.FRONT_LEFT, View.FRONT_RIGHT})
 DEFAULT_MATCH_RADIUS = {'vehicle': 4.0, 'person': 2.5}
 DEFAULT_FUSE_RADIUS = {'vehicle': 3.0, 'person': 1.4}
 DEFAULT_MAX_SPEED = {'vehicle': 35.0, 'person': 6.0}
+DEFAULT_EGO_FOOTPRINT = (-2.2, 3.8, -1.35, 1.35)  # (x_min, x_max, y_min, y_max) around rear-axle origin
 
 
 @dataclass(frozen=True)
@@ -128,8 +129,11 @@ def unproject_ground(camera, u, v, *, min_range_m=0.5, max_range_m=45.0):
   return float(pt[0]), float(pt[1]), r
 
 
-def lift_frame(cameras, frame_packets, *, min_score=0.35, min_range_m=0.5, max_range_m=45.0):
+def lift_frame(cameras, frame_packets, *, min_score=0.35, min_range_m=0.5, max_range_m=45.0, ego_box=DEFAULT_EGO_FOOTPRINT):
   """Lift bottom-center 2D detections from each camera onto the flat ego ground plane."""
+  if ego_box is not None:
+    ex0, ex1, ey0, ey1 = (float(v) for v in ego_box)
+    require(ex0 < ex1 and ey0 < ey1, 'invalid ego_box')
   out = []
   for name, pkt in frame_packets.items():
     if name not in View.__members__:
@@ -151,6 +155,8 @@ def lift_frame(cameras, frame_packets, *, min_score=0.35, min_range_m=0.5, max_r
       if hit is None:
         continue
       gx, gy, rng = hit
+      if ego_box is not None and ex0 <= gx <= ex1 and ey0 <= gy <= ey1:
+        continue
       out.append(Detection3D(role, tag, label, conf, gx, gy, rng, (x1, y1, x2, y2)))
   return out
 
@@ -475,6 +481,198 @@ def evaluate_av2_bev(folder, rig_path, boxes_path, *, min_score=0.35):
       'sidecar_non_forward_only': sidecar_non_forward,
     }
   return {'layouts': results, 'note': 'Flat-ground bottom-center projection vs cuboid center on one AV2 bridge clip. Advisory only; no vehicle control.'}
+
+
+def evaluate_ring_study_bev(manifest_path, raw_dir, results_dir, *, min_score=0.35):
+  """Pool single-sweep BEV fusion, deduplication, and full-ring recall across disjoint AV2 logs.
+
+  R01..R20 sweeps are spaced 2 s apart, so this omits temporal velocity tracking and measures
+  single-sweep ego-frame geometry and static blind-spot occupancy only.
+  """
+  from .av2_score import LAYOUTS, sweeps
+
+  roster = json.loads(Path(manifest_path).read_text())
+  raw_root = Path(raw_dir).resolve()
+  res_root = Path(results_dir)
+  spec_root = Path(manifest_path).parent
+  require(len({x['record'] for x in roster.values()}) == len(roster), 'repeated record')
+
+  totals = {}
+  for layout_name, allowed in LAYOUTS.items():
+    raw_count = 0
+    fused_count = 0
+    gt_total = 0
+    matched_total = 0
+    errors = []
+    gt_tracks = 0
+    matched_tracks = 0
+    blind_spot_hits = 0
+    blind_spot_non_fwd = 0
+    per_record = []
+    sweep_count = 0
+    for code, item in sorted(roster.items()):
+      folder = (raw_root / item['record']).resolve()
+      require(folder.is_relative_to(raw_root), 'bad recording path')
+      cameras = load_rig(spec_root / code / 'rig.json')
+      sub_cams = {k: v for k, v in cameras.items() if k in allowed}
+      payload = json.loads((res_root / code / 'boxes.json').read_text())
+      poses, ref = sweeps(folder)
+      ann_ts = np.asarray(sorted(ref))
+      rec_raw = 0
+      rec_fused = 0
+      rec_gt = 0
+      rec_matched = 0
+      seen_gt = set()
+      hit_gt = set()
+      for frame in payload['frames']:
+        front_ts = int(frame['FRONT']['ns'])
+        idx = int(np.argmin(np.abs(ann_ts - front_ts)))
+        ts = int(ann_ts[idx])
+        if abs(ts - front_ts) > 26_000_000:
+          continue
+        sweep_count += 1
+        pkt = {role.name: frame[role.name] for role in sub_cams if role.name in frame}
+        raw = lift_frame(sub_cams, pkt, min_score=min_score)
+        fused = fuse_detections(raw)
+        rec_raw += len(raw)
+        rec_fused += len(fused)
+        for obj in fused:
+          if -8.0 <= obj.x <= 2.5 and 1.6 <= abs(obj.y) <= 5.5:
+            blind_spot_hits += 1
+            if all(r not in FORWARD_ROLES for r in obj.roles):
+              blind_spot_non_fwd += 1
+        world_r, world_t = poses[ts]
+        actors = ref[ts]
+        for tag in ('vehicle', 'person'):
+          gt_items = []
+          for uuid, (gtag, verts) in actors.items():
+            if gtag != tag:
+              continue
+            ce = world_r.T @ (verts[-1] - world_t)
+            gt_items.append((uuid, ce[:2]))
+            seen_gt.add(uuid)
+            rec_gt += 1
+          obs_items = [o for o in fused if o.tag == tag]
+          if gt_items and obs_items:
+            gt_xy = np.asarray([p for _, p in gt_items])
+            obs_xy = np.asarray([[o.x, o.y] for o in obs_items])
+            for gi, _, dist in _match_points(gt_xy, obs_xy, DEFAULT_MATCH_RADIUS[tag]):
+              rec_matched += 1
+              hit_gt.add(gt_items[gi][0])
+              errors.append(dist)
+      raw_count += rec_raw
+      fused_count += rec_fused
+      gt_total += rec_gt
+      matched_total += rec_matched
+      gt_tracks += len(seen_gt)
+      matched_tracks += len(hit_gt)
+      per_record.append({'code': code, 'matched': rec_matched, 'gt': rec_gt, 'raw': rec_raw, 'fused': rec_fused})
+
+    totals[layout_name] = {
+      'records': len(roster),
+      'sweeps': sweep_count,
+      'raw_ground_hits': raw_count,
+      'fused_objects': fused_count,
+      'dedup_removed': raw_count - fused_count,
+      'dedup_rate': round((raw_count - fused_count) / max(raw_count, 1), 4),
+      'gt_observations': gt_total,
+      'matched_observations': matched_total,
+      'recall': round(matched_total / max(gt_total, 1), 4),
+      'gt_tracks': gt_tracks,
+      'matched_tracks': matched_tracks,
+      'median_loc_error_m': round(float(np.median(errors)), 3) if errors else None,
+      'p90_loc_error_m': round(float(np.quantile(errors, 0.9)), 3) if errors else None,
+      'static_blind_spot_hits': blind_spot_hits,
+      'static_blind_spot_non_forward_only': blind_spot_non_fwd,
+      'by_record': per_record,
+    }
+
+  # Paired recording-level bootstrap for recall gain (all_seven vs forward_three, forward_plus_rear vs forward_three).
+  rng = np.random.default_rng(357)
+  n_rec = len(roster)
+  draws = rng.integers(n_rec, size=(10000, n_rec))
+  arr = {k: np.asarray([[r['matched'], r['gt']] for r in totals[k]['by_record']], dtype=float) for k in ('forward_three', 'forward_plus_rear', 'all_seven')}
+  increments = {}
+  for label, base, other in [
+    ('rear_pair', 'forward_three', 'forward_plus_rear'),
+    ('side_pair', 'forward_plus_rear', 'all_seven'),
+    ('sides_and_rear', 'forward_three', 'all_seven'),
+  ]:
+    a_sum = arr[other][draws].sum(axis=1)
+    b_sum = arr[base][draws].sum(axis=1)
+    good = a_sum[:, 1] > 0
+    sims = 100.0 * (a_sum[good, 0] - b_sum[good, 0]) / a_sum[good, 1]
+    gain = 100.0 * (arr[other][:, 0].sum() - arr[base][:, 0].sum()) / arr[other][:, 1].sum()
+    gains_in = int((arr[other][:, 0] > arr[base][:, 0]).sum())
+    increments[label] = {
+      'gain_pp': round(float(gain), 3),
+      'gains_in': gains_in,
+      'recording_bootstrap_95_pp': [round(float(x), 3) for x in np.quantile(sims, [0.025, 0.975])],
+    }
+  for k in totals:
+    del totals[k]['by_record']
+  return {
+    'records': n_rec,
+    'layouts': totals,
+    'increments': increments,
+    'note': 'Single-sweep flat-ground projection across 20 disjoint AV2 logs (full 360 deg 3-35 m ring; no tracking across 2 s spacing).',
+  }
+
+
+def export_bridge_bev_overlay(folder, rig_path, boxes_path, *, min_score=0.35):
+  """Export per-frame confirmed BEV tracks and passive sidecar alerts for Drive-Lab Ground view."""
+  import pyarrow.feather as ft
+  from .av2_score import rotation, vec
+
+  cameras = load_rig(rig_path)
+  payload = json.loads(Path(boxes_path).read_text())
+  pose_rows = ft.read_table(Path(folder) / 'city_SE3_egovehicle.feather').to_pylist()
+  pose_ts = np.asarray([int(r['timestamp_ns']) for r in pose_rows])
+  pose_r = [rotation(r) for r in pose_rows]
+  pose_t = [vec(r) for r in pose_rows]
+
+  tracker = BevTracker(min_hits=2, max_misses=3)
+  prev_pose = None
+  frames = []
+  for frame in payload['frames']:
+    ts = int(frame['FRONT']['ns'])
+    pi = int(np.argmin(np.abs(pose_ts - ts)))
+    world_r, world_t = pose_r[pi], pose_t[pi]
+    ego_vx = 0.0
+    if prev_pose is not None:
+      prev_ts, prev_t = prev_pose
+      dt = (ts - prev_ts) * 1e-9
+      if dt > 1e-3:
+        ego_vx = float((world_r.T @ (world_t - prev_t))[0] / dt)
+    prev_pose = (ts, world_t)
+    raw = lift_frame(cameras, frame, min_score=min_score)
+    fused = fuse_detections(raw)
+    ego_tracks = tracker.step(ts, fused, ego_pose=(world_r, world_t))
+    alerts = evaluate_sidecar(ego_tracks, plan_xy=[[5.0, 0.0], [10.0, 0.0], [15.0, 0.0], [20.0, 0.0], [25.0, 0.0]], ego_vx_mps=ego_vx)
+    alert_map = {}
+    for a in alerts:
+      alert_map.setdefault(a['track_id'], []).append(a['kind'])
+    frames.append(
+      {
+        'tracks': [
+          {
+            'id': tr.track_id,
+            'tag': tr.tag,
+            'x': round(tr.x, 2),
+            'y': round(tr.y, 2),
+            'vx': round(tr.vx, 2),
+            'r': round(tr.range_m, 1),
+            'n': len(tr.roles),
+            'nf': all(r not in FORWARD_ROLES for r in tr.roles),
+            'alerts': alert_map.get(tr.track_id, []),
+          }
+          for tr in ego_tracks
+          if tr.confirmed and abs(tr.x) <= 13.0 and abs(tr.y) <= 13.0
+        ],
+        'alerts': [{'kind': a['kind'], 'id': a['track_id'], 'nf': a['non_forward_only']} for a in alerts],
+      }
+    )
+  return {'frames': frames, 'ego_square_m': 24.0}
 
 
 def main():

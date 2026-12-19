@@ -65,6 +65,26 @@ def test_lift_and_cross_camera_fusion():
   person = Detection3D(View.FRONT, 'person', 'person', 0.9, 10.0, 3.0, 10.4, (0, 0, 1, 1))
   assert len(fuse_detections([*raw, person])) == 2
 
+  # Ego-body footprint suppresses rear-bumper self-detections while keeping adjacent-lane actors.
+  rear_cam = fixture(View.REAR, 180.0)
+  self_pt = np.array([[-1.8, -1.1, 0.0]])
+  adj_pt = np.array([[-3.5, 2.2, 0.0]])
+  su, sv, sok = rear_cam.project(self_pt)
+  au, av, aok = rear_cam.project(adj_pt)
+  assert sok.all() and aok.all()
+  rear_pkt = {
+    'REAR': {
+      'detections': [
+        {'label': 'car', 'confidence': 0.7, 'box': [float(su[0]) - 2, float(sv[0]) - 5, float(su[0]) + 2, float(sv[0])]},
+        {'label': 'car', 'confidence': 0.8, 'box': [float(au[0]) - 2, float(av[0]) - 5, float(au[0]) + 2, float(av[0])]},
+      ]
+    }
+  }
+  masked = lift_frame({View.REAR: rear_cam}, rear_pkt)
+  assert len(masked) == 1 and masked[0].y > 1.5
+  unmasked = lift_frame({View.REAR: rear_cam}, rear_pkt, ego_box=None)
+  assert len(unmasked) == 2
+
 
 def test_tracker_ego_motion_and_sidecar_alerts():
   tracker = BevTracker(min_hits=2, max_misses=2)
@@ -108,3 +128,79 @@ def test_tracker_ego_motion_and_sidecar_alerts():
     tracker.step(1_000_000_000, [])
   with pytest.raises(ValueError, match='plan_xy'):
     evaluate_sidecar([], plan_xy=[[1.0, float('nan')]])
+
+
+def test_ring_study_bev_cli_smoke(tmp_path):
+  import json
+  import pyarrow as pa
+  import pyarrow.feather as ft
+  from .bev import evaluate_ring_study_bev
+
+  # Build one minimal fake AV2 recording with 1 sweep and 1 car ahead at (10, 0, 0).
+  cam = fixture(View.FRONT, 0.0)
+  u, v, ok = cam.project(np.array([[10.0, 0.0, 0.0]]))
+  assert ok.all()
+  rec = tmp_path / 'raw' / 'rec1'
+  rec.mkdir(parents=True)
+  ts = 1_000_000_000
+  ft.write_feather(
+    pa.table({'timestamp_ns': [ts], 'qw': [1.0], 'qx': [0.0], 'qy': [0.0], 'qz': [0.0], 'tx_m': [0.0], 'ty_m': [0.0], 'tz_m': [0.0]}),
+    rec / 'city_SE3_egovehicle.feather',
+  )
+  ft.write_feather(
+    pa.table(
+      {
+        'timestamp_ns': [ts],
+        'track_uuid': ['t1'],
+        'category': ['REGULAR_VEHICLE'],
+        'num_interior_pts': [10],
+        'length_m': [4.0],
+        'width_m': [1.8],
+        'height_m': [1.5],
+        'qw': [1.0],
+        'qx': [0.0],
+        'qy': [0.0],
+        'qz': [0.0],
+        'tx_m': [10.0],
+        'ty_m': [0.0],
+        'tz_m': [0.75],
+      }
+    ),
+    rec / 'annotations.feather',
+  )
+  spec = tmp_path / 'specs' / 'R01'
+  spec.mkdir(parents=True)
+  rig_json = {
+    'coordinate_system': 'forward-left-up',
+    'time_unit': 'ns',
+    'cameras': [
+      {
+        'role': 'FRONT',
+        'width': cam.width,
+        'height': cam.height,
+        'K': cam.K.tolist(),
+        'vehicle_from_camera': cam.vehicle_from_camera.tolist(),
+        'center': cam.center.tolist(),
+      }
+    ],
+  }
+  (spec / 'rig.json').write_text(json.dumps(rig_json))
+  manifest = tmp_path / 'specs' / 'sample.json'
+  manifest.write_text(json.dumps({'R01': {'record': 'rec1'}}))
+  res = tmp_path / 'res' / 'R01'
+  res.mkdir(parents=True)
+  (res / 'boxes.json').write_text(
+    json.dumps(
+      {
+        'frames': [
+          {'FRONT': {'ns': ts, 'detections': [{'label': 'car', 'confidence': 0.9, 'box': [float(u[0]) - 2, float(v[0]) - 5, float(u[0]) + 2, float(v[0])]}]}}
+        ]
+      }
+    )
+  )
+
+  out = evaluate_ring_study_bev(manifest, tmp_path / 'raw', tmp_path / 'res')
+  assert out['records'] == 1
+  assert out['layouts']['center']['matched_observations'] == 1
+  assert out['layouts']['all_seven']['recall'] == 1.0
+  assert out['layouts']['all_seven']['median_loc_error_m'] < 0.1
