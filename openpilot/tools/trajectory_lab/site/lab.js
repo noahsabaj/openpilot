@@ -632,4 +632,64 @@ if(typeof RESEARCH!=='undefined' && RESEARCH && el('researchSection')){
     }
     addTable(card,['Model','E/conflict clear+prog','Conflict ADE','Conflict 5 s err','E/control clear+prog','Control ADE','Control still'],grows);
   }
+
+  if(RESEARCH.closedLoopSim){
+    const cs=RESEARCH.closedLoopSim,card=make('div','',secEl);card.className='research-card';
+    make('h3','8. Closed-loop urban E2E autopilot benchmark (MetaDrive 0.5.0, eval25)',card);
+    make('p','20 Hz closed-loop simulation on Apple M5 Pro across 25 held-out seeded scenarios (5 families × 5 seeds, disjoint from DAgger training seeds ≥ 1000). Compares privileged Oracle, live recurrent openpilot Scarab, Hybrid v1 (Scarab + RGB signal + 360° BEV yield), and Unified E2E DAgger Rounds 0–3.',card);
+    if(cs.videos?.length){
+      const vbar=make('p','',card);vbar.className='lineup';
+      for(const v of cs.videos){
+        const a=make('a','▶ '+v.title+' (MP4)',vbar);a.href=v.href;
+      }
+    }
+    const order=['oracle','stock_scarab','hybrid_v1','e2e_dagger_r0','e2e_dagger_r1','e2e_dagger_r2','e2e_dagger_r3'];
+    const srows=[];
+    for(const pname of order){
+      const s=cs.overall?.[pname];if(!s)continue;
+      srows.push([pname,s.full_pass+'/'+s.n+' ('+fmt(s.full_pass_pct,1)+'%)',fmt(s.mean_completion_pct,1)+'%',String(s.collisions),String(s.red_light_runs),String(s.stop_sign_misses),String(s.off_road),String(s.timeouts),fmt(s.mean_step_ms,2)+' ms']);
+    }
+    addTable(card,['Policy','Pass','Comp %','Col','Red','Stop miss','Off-road','Timeout','Step ms'],srows);
+  }
+
+  if(RESEARCH.foresterSafety){
+    const fs=RESEARCH.foresterSafety,card=make('div','',secEl);card.className='research-card';
+    make('h3','9. 2023 Subaru Forester Sport safety & CAN stack — '+fs.badge,card);
+    make('p','Isolated research branch (noahsabaj/opendbc: SUBARU_PARAM_ANGLE, 100% C line & branch coverage on modes/subaru.h) plus passive replay of 50 public 2023 Forester Sport segments. Runtime SUBARU_FORESTER_2022 stays strictly dashcamOnly = True and alphaLongitudinalAvailable = False.',card);
+    if(fs.longitudinal){
+      const lt=fs.longitudinal.totals,sc=fs.longitudinal.static_opendbc_constants;
+      addTable(card,['Metric','Observed (50 segments)','Static opendbc bound','Status'],[
+        ['Valid CAN updates',lt.valid_updates.toLocaleString(),'—','PASSIVE'],
+        ['Cruise_Throttle max',String(lt.throttle_max_obs),String(sc.THROTTLE_MAX),'EXCEEDS STATIC'],
+        ['Cruise_RPM max',String(lt.rpm_max_obs),String(sc.RPM_MAX),'WITHIN BOUND'],
+        ['Brake_Pressure max (active)',String(lt.brake_max_obs),String(sc.BRAKE_MAX),'0 ACTIVE BRAKE'],
+        ['FCW / AEB nonzero / PCB_Off',lt.fcw_updates+' / '+lt.aeb_nonzero_updates+' / '+lt.pcb_off_updates,'—','UNPROVEN COEXIST'],
+      ]);
+    }
+    if(fs.audit?.gates?.length){
+      addTable(card,['Hardware Gate','Status','Evidence'],fs.audit.gates.map(g=>[g.gate,g.status,g.evidence]));
+    }
+  }
+
+  if(RESEARCH.e2eOffline||RESEARCH.shadowLab){
+    const card=make('div','',secEl);card.className='research-card';
+    make('h3','10. Unified 20 Hz E2E planner (AV2 offline) & passive shadow-mode flywheel',card);
+    if(RESEARCH.e2eOffline){
+      const eo=RESEARCH.e2eOffline;
+      make('p','E2EUrbanPlanner ('+eo.params.toLocaleString()+' params · CPU '+fmt(eo.latency.cpu_ms,2)+' ms · MPS '+fmt(eo.latency.mps_ms??0,2)+' ms) pretrained on 410 disjoint AV2 clips with 25% Scarab modality dropout and continuous decel calibration (dev AUC '+fmt(eo.dev_stop_auc,3)+', plan ADE '+fmt(eo.dev_plan_ade_m,2)+' m).',card);
+      const erows=[];
+      for(const [gk,lbl] of [['E/stop','E/stop'],['E/depart','E/depart'],['E/green_light','E/green_light'],['S/stop','S/stop'],['S/move','S/move'],['C/fixed','C/fixed']]){
+        for(const mn of ['stock_scarab','e2e_offline_av2','e2e_offline_rgb_only']){
+          const x=eo.highlights[gk]?.[mn];if(!x)continue;
+          erows.push([lbl,mn,x.stop+'/'+x.n,x.depart===undefined?'—':x.depart+'/'+x.n,x.predicted_still+'/'+x.n,fmt(x.ade_m)+' m',fmt(x.endpoint_m)+' m']);
+        }
+      }
+      addTable(card,['Group','Model','Stop','Depart','Pred still','ADE','5 s err'],erows);
+    }
+    if(RESEARCH.shadowLab){
+      const sl=RESEARCH.shadowLab;
+      make('p','Passive shadow-mode audit across '+sl.total_events+' real-world urban clips (Sets E & S): '+sl.brake_disagree_n+' brake/stop disagreements ('+fmt(sl.brake_disagree_pct,1)+'%), '+sl.rgb_disagree_n+' RGB-only vs Scarab disagreements ('+fmt(sl.rgb_disagree_pct,1)+'%), '+sl.bev_alert_clips+' BEV near-miss clips, flagging '+sl.scarab_miss_flagged+'/'+sl.scarab_miss_total+' Scarab stop misses (post-hoc).',card);
+      addTable(card,['Top mined case','Panel','Score','E2E p_stop','RGB p_stop','Scarab last','BEV alerts'],sl.top_5.map(e=>[e.case,e.study+'/'+e.panel,fmt(e.divergence_score,2),fmt(e.e2e_p_stop,2),fmt(e.e2e_p_stop_rgb_only,2),fmt(e.scarab_last_step_m,2)+' m',String(e.bev_alert_count)]));
+    }
+  }
 }

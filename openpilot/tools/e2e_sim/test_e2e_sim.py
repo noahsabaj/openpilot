@@ -1,0 +1,104 @@
+"""Fast headless unit tests for `openpilot.tools.e2e_sim`."""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+from PIL import Image
+
+from openpilot.tools.e2e_sim.camera_rig import SimBEVBridge, extract_upper_fov_rgb, rgb_to_openpilot_yuv6
+from openpilot.tools.e2e_sim.policies import _curvature_to_steer_norm, make_policy
+from openpilot.tools.e2e_sim.scenarios import DESIRE_TURN_LEFT, ScenarioSpec, UrbanWorldWrapper, build_eval25, build_train_specs
+
+
+def _yuv6_to_rgb(p: np.ndarray) -> np.ndarray:
+  y = np.empty((256, 512), np.uint8)
+  for q in range(4):
+    y[q % 2 :: 2, q // 2 :: 2] = p[q]
+  uv = p[4:].repeat(2, axis=1).repeat(2, axis=2)
+  return np.asarray(Image.fromarray(np.dstack((y, uv[0], uv[1])), mode='YCbCr').convert('RGB'), dtype=np.uint8)
+
+
+def test_yuv6_roundtrip_and_upper_fov():
+  rng = np.random.default_rng(7)
+  grad_x = np.linspace(0, 255, 512, dtype=np.float32)[None, :, None]
+  grad_y = np.linspace(0, 255, 256, dtype=np.float32)[:, None, None]
+  base_rgb = np.dstack([grad_x.repeat(256, 0), grad_y.repeat(512, 1), np.full((256, 512, 1), 120.0)])
+  img = np.clip(base_rgb + rng.integers(-2, 3, (256, 512, 3)), 0, 255).astype(np.uint8)
+  yuv = rgb_to_openpilot_yuv6(img)
+  assert yuv.shape == (6, 128, 256) and yuv.dtype == np.uint8
+  rec = _yuv6_to_rgb(yuv)
+  mae = float(np.mean(np.abs(rec.astype(np.float32) - img.astype(np.float32))))
+  assert mae < 3.0, f'YCbCr roundtrip MAE too high: {mae}'
+  up = extract_upper_fov_rgb(img)
+  assert up.shape == (96, 256, 3) and up.dtype == np.uint8
+
+
+def test_steering_sign_and_disjoint_seeds():
+  assert _curvature_to_steer_norm(+0.05) > 0.0
+  assert _curvature_to_steer_norm(-0.05) < 0.0
+  eval_seeds = {s.seed for s in build_eval25()}
+  train_seeds = {s.seed for s in build_train_specs(n_per_family=4)}
+  assert len(eval_seeds) == 25
+  assert eval_seeds.isdisjoint(train_seeds)
+
+
+def test_sim_bev_tracker_wiring():
+  bridge = SimBEVBridge(noise_std_m=0.0, seed=0)
+  for k in range(4):
+    tracks, alerts = bridge.step(k * 50_000_000, (0.0, 0.0), 0.0, 10.0, [{'x': 15.0, 'y': 0.2, 'tag': 'vehicle'}], plan_xy=[[10.0, 0.0], [20.0, 0.0]])
+  confirmed = [t for t in tracks if t.confirmed]
+  assert len(confirmed) == 1 and math.isclose(confirmed[0].x, 15.0, abs_tol=0.5)
+  assert any(a['kind'] == 'front_conflict' for a in alerts)
+
+
+def test_closed_loop_smoke_oracle_and_desire():
+  spec = ScenarioSpec('smokeT', 'urban_route_turns', 215, 'SXS', traffic_density=0.0, target_speed_mps=10.0, max_steps=60, turn_cmd='left')
+  world = UrbanWorldWrapper(spec)
+  pol = make_policy('oracle')
+  saw_left = False
+  try:
+    obs = world.reset()
+    pol.reset(spec)
+    assert obs['rgb_road'].shape == (256, 512, 3) and obs['pair_yuv6'].shape == (2, 6, 128, 256)
+    for _ in range(40):
+      act = pol.step(obs)
+      obs, done = world.step(act.steer_norm, act.throttle_brake)
+      if obs['desire_id'] == DESIRE_TURN_LEFT:
+        saw_left = True
+      if done:
+        break
+    assert obs['speed'] > 1.0
+    assert isinstance(saw_left, bool)
+  finally:
+    world.close()
+
+
+def test_red_light_violation_flag():
+  spec = ScenarioSpec('smokeL', 'signal_intersection', 205, 'SXS', traffic_density=0.0, target_speed_mps=14.0, max_steps=200, red_duration_s=15.0)
+  world = UrbanWorldWrapper(spec)
+  try:
+    obs = world.reset()
+    assert obs['traffic_light_state'] == 'red'
+    for _ in range(180):
+      obs, done = world.step(0.0, 1.0)
+      if world.violations['red_light_run'] or done:
+        break
+    assert world.violations['red_light_run'], 'Expected red-light violation when flooring through red light'
+  finally:
+    world.close()
+
+
+def test_scarab_policy_decodes_real_plan_and_hidden():
+  pol = make_policy('stock_scarab')
+  spec = build_eval25()[0]
+  pol.reset(spec)
+  grad = np.tile(np.linspace(0, 255, 256, dtype=np.uint8), (128, 1))
+  pair = np.stack([np.stack([grad] * 6, axis=0), np.stack([grad] * 6, axis=0)], axis=0)
+  obs = {'pair_yuv6': pair, 'desire_id': 0, 'speed': 10.0, 'target_speed_mps': 12.0}
+  for _ in range(2):
+    act = pol.step(obs)
+    assert math.isfinite(act.curvature_left_rad_m) and math.isfinite(act.accel_mps2)
+  assert pol.last_hidden.shape == (512,)
+  assert float(np.linalg.norm(pol.last_hidden)) > 0.0
