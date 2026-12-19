@@ -17,6 +17,7 @@ from metadrive.component.vehicle.vehicle_type import DefaultVehicle
 from metadrive.envs.metadrive_env import MetaDriveEnv
 from panda3d.core import CardMaker, NodePath
 
+from .route import Route
 from .camera_rig import SimBEVBridge, extract_upper_fov_rgb, rgb_to_openpilot_yuv6
 
 # Desire indices matching openpilot/cereal/log.capnp:enum Desire.
@@ -148,11 +149,7 @@ def build_train_specs(n_per_family: int = 4, base_seed: int = 1000) -> list[Scen
         cross_traffic=int(i % 2),
       )
     )
-    specs.append(
-      ScenarioSpec(
-        f'trY{i}', 'stop_yield_cross', s + 2, 'SXS', 0.03, 10.5, 420, stop_required=True, cross_traffic=1 + (i % 2)
-      )
-    )
+    specs.append(ScenarioSpec(f'trY{i}', 'stop_yield_cross', s + 2, 'SXS', 0.03, 10.5, 420, stop_required=True, cross_traffic=1 + (i % 2)))
     specs.append(
       ScenarioSpec(
         f'trT{i}',
@@ -243,9 +240,7 @@ def _build_route_waypoints(env: MetaDriveEnv, turn_cmd: str) -> tuple[np.ndarray
     # Detect an intersection fork (> 1 outgoing road).
     if len(candidates) >= 2 and not turn_used:
       entry_h = float(chain[-1].heading_theta_at(chain[-1].length))
-      picked = _pick_connector_by_turn(
-        type('_RN', (), {'graph': {cur_v: candidates}})(), cur_v, entry_h, turn_cmd
-      )
+      picked = _pick_connector_by_turn(type('_RN', (), {'graph': {cur_v: candidates}})(), cur_v, entry_h, turn_cmd)
       if picked is None:
         break
       nxt_v, lanes = picked
@@ -320,7 +315,10 @@ def _make_signal_beacon(engine, pos_xy: tuple[float, float], heading: float) -> 
 class UrbanWorldWrapper:
   """Wraps MetaDriveEnv into a 20 Hz closed-loop urban benchmark with lights, NPCs, route desires, and BEV."""
 
-  def __init__(self, spec: ScenarioSpec, *, render_rgb: bool = True, cam_size: tuple[int, int] = (512, 256), single_cam: bool = False):
+  def __init__(self, spec: ScenarioSpec, *, render_rgb: bool = True, cam_size: tuple[int, int] = (512, 256), single_cam: bool = False, rig=None):
+    if rig is not None and (not render_rgb or not single_cam):
+      raise ValueError('fixed rigs require a front wide stream')
+    self.rig = rig
     self.spec = spec
     self.render_rgb = render_rgb
     self.cam_size = cam_size
@@ -373,6 +371,8 @@ class UrbanWorldWrapper:
         cfg['sensors'] = {'rgb_road': (RGBCamera, w, h), 'rgb_wide': (RGBCamera, w, h)}
     else:
       cfg['image_observation'] = False
+    if self.rig is not None:
+      self.rig.configure(cfg)
     self.env = MetaDriveEnv(cfg)
     self.env.reset()
     if self.render_rgb:
@@ -382,6 +382,7 @@ class UrbanWorldWrapper:
     self.bev.reset(seed=self.spec.seed)
 
     self.route, self.stop_line_s, self.stop_line_xy = _build_route_waypoints(self.env, self.spec.turn_cmd)
+    self.geometry = Route(self.route)
     diffs = np.linalg.norm(np.diff(self.route[:, :2], axis=0), axis=1)
     self.route_s = np.r_[0.0, np.cumsum(diffs)]
     # Cap goal distances so every family finishes cleanly inside its 20 Hz budget.
@@ -401,6 +402,8 @@ class UrbanWorldWrapper:
 
     self._setup_lights_and_npcs()
     self._update_light_state(0.0)
+    if self.rig is not None:
+      self.rig.mount(self.env.engine, self.env.agent)
     return self._make_obs()
 
   def _setup_lights_and_npcs(self) -> None:
@@ -607,7 +610,12 @@ class UrbanWorldWrapper:
 
     if self.render_rgb:
       # MetaDrive 0.5.0 RGBCamera.perceive(to_float=False) returns BGR; convert to true RGB.
-      if self.single_cam:
+      if self.rig is not None:
+        wide_u8 = self.rig.capture(self.step_idx)
+        road_u8 = wide_u8
+        upper_rgb = extract_upper_fov_rgb(wide_u8)
+        pair_yuv6 = None
+      elif self.single_cam:
         wide = self.env.engine.sensors['rgb_wide'].perceive(
           to_float=False, new_parent_node=ego.origin, position=[0.0, 0.0, 1.22], hpr=[0.0, 0.0, 0.0]
         )
@@ -632,9 +640,11 @@ class UrbanWorldWrapper:
       pair_yuv6 = np.zeros((2, 6, 128, 256), dtype=np.uint8)
       upper_rgb = np.zeros((96, 256, 3), dtype=np.uint8)
 
-    actors = self._collect_actors()
     ts_ns = int(self.step_idx * DT * 1e9)
-    bev_tracks, bev_alerts = self.bev.step(ts_ns, pos, heading, speed, actors)
+    if self.rig is not None and self.rig.perception is not None:
+      bev_tracks, bev_alerts = self.rig.track(ts_ns, pos, heading, speed)
+    else:
+      bev_tracks, bev_alerts = self.bev.step(ts_ns, pos, heading, speed, self._collect_actors())
     wps_ego, desire = self._route_features_ego(pos, heading, ego_s)
     stop_dist = None if self.stop_line_s is None else float(self.stop_line_s - ego_s)
 
@@ -648,6 +658,7 @@ class UrbanWorldWrapper:
       'ego_s': ego_s,
       'lat_err_m': lat_err,
       'route_len_m': float(self.route_s[-1]),
+      'geometry': self.geometry,
       'route': self.route,
       'route_s': self.route_s,
       'rgb_road': road_u8,
@@ -679,10 +690,12 @@ class UrbanWorldWrapper:
     ego_s, lat_err = self._ego_progress(pos)
 
     # Check violations.
-    if info.get('crash_vehicle') or info.get('crash_object') or getattr(ego, 'crash_vehicle', False):
+    if info.get('crash_human') or info.get('crash_vehicle') or info.get('crash_object') or getattr(ego, 'crash_vehicle', False):
       self.violations['collision'] = True
     # Also direct proximity check against custom static/kinematic NPCs (handles Panda3D static overlap edge cases).
     for item in self.custom_npcs:
+      if item['kind'] == 'pedestrian':
+        continue  # ChallengeWorld tests the oriented footprint and pedestrian radius.
       ox, oy = float(item['obj'].position[0]), float(item['obj'].position[1])
       if math.hypot(ox - pos[0], oy - pos[1]) < 3.05:
         self.violations['collision'] = True
@@ -702,12 +715,7 @@ class UrbanWorldWrapper:
     if ego_s >= self.goal_s:
       self.arrived = True
 
-    done = (
-      self.arrived
-      or self.violations['collision']
-      or self.violations['off_road']
-      or self.step_idx >= self.spec.max_steps
-    )
+    done = self.arrived or self.violations['collision'] or self.violations['off_road'] or self.step_idx >= self.spec.max_steps
     return self._make_obs(), done
 
   def close(self) -> None:

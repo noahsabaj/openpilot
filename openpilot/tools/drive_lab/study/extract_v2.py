@@ -214,7 +214,8 @@ def fetch_clip_packet_with_rgb(sess, rec, target_sec, *, exact_stamp=None):
   j, fc_win, st_win = chosen
   t0 = float((int(fc_win[-1]) - epoch) * 1e-9)
   obs_xy = pose_path_local(t, p, yaw, t0)
-  obs_v0 = float(pose_speed(t, p, t0))
+  from e2e_planner.causal import past_speed
+  obs_v0 = past_speed(t, p, t0)
 
   keys = []
   for idx_f, (f_ts, s_ts) in enumerate(zip(fc_win, st_win, strict=True)):

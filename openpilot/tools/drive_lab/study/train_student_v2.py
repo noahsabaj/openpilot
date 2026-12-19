@@ -535,8 +535,9 @@ def main():
   te_spring = sp_te_z['sp_xy'].astype(np.float64)
   te_obs = te_z['obs_xy'].astype(np.float64)
   te_obs_last = np.linalg.norm(te_obs[:, 4] - te_obs[:, 3], axis=1)
-  te_obs_v0 = np.linalg.norm(te_obs[:, 0], axis=1)
-  te_obs_slow = (te_obs_v0 - te_obs_last) >= 2.0
+  # Retrospective slowdown label only. This is not an input to the estimator.
+  observed_first_second = np.linalg.norm(te_obs[:, 0], axis=1)
+  te_obs_slow = (observed_first_second - te_obs_last) >= 2.0
 
   idx_e_all = np.array([i for i, c in enumerate(te_cases) if c['study'] == 'E'])
   idx_e_mov = np.array([i for i in idx_e_all if np.linalg.norm(te_scarab[i, 0]) >= 2.0])

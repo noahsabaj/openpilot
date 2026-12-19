@@ -373,7 +373,8 @@ def fetch_clip_packet(sess, rec, target_sec):
   j, fc_win, st_win = chosen_j
   t0 = float((int(fc_win[-1]) - epoch) * 1e-9)
   obs_xy = pose_path_local(t, p, yaw, t0)
-  obs_v0 = float(pose_speed(t, p, t0))
+  from e2e_planner.causal import past_speed
+  obs_v0 = past_speed(t, p, t0)
 
   # Download 82 JPEGs in parallel into memory.
   keys = []

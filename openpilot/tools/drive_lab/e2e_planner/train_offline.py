@@ -1,8 +1,8 @@
 """Stage 1 offline pretraining of E2EUrbanPlanner on 410 disjoint AV2 clips + single-shot sealed C/E/S eval.
 
 Runs strictly under `study/probe/.venv/bin/python` (PyTorch + Apple MPS).
-Zero leakage: training, early stopping, and continuous deceleration calibration happen strictly on
-`study/probe_v2/train_v2.npz` (80/20 stratified split). Frozen C/E/S are evaluated ONCE at the end.
+Training, early stopping, and continuous deceleration calibration use
+`study/probe_v2/train_v2.npz` (80/20 stratified split). C/E/S are previously inspected regression sets.
 """
 
 from __future__ import annotations
@@ -18,27 +18,28 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 ADV = Path(__file__).resolve().parents[1]
-OP_ROOT = ADV / 'openpilot'
+OP_ROOT = ADV / "openpilot"
 for _p in (ADV, OP_ROOT):
   if str(_p) not in sys.path:
     sys.path.insert(0, str(_p))
 
+from e2e_planner.causal import cached, METHOD, checksum
 from e2e_planner.model import E2EUrbanPlanner, benchmark_latency, count_params
 from openpilot.tools.trajectory_lab.challenge import signal_tests
 from openpilot.tools.trajectory_lab.compare import metrics, summarize, xy
 from openpilot.tools.trajectory_lab.events import Scene
 from study.probe_train import apply_braking, roc_auc, stratified_split
 
-PROBE_V2 = ADV / 'study/probe_v2'
-PROBE_V1 = ADV / 'study/probe'
-OUT_DIR = ADV / '../../outputs/Drive-Lab/results'
-CKPT_PATH = Path(__file__).resolve().parent / 'ckpt_offline_av2.pt'
+PROBE_V2 = ADV / "study/probe_v2"
+PROBE_V1 = ADV / "study/probe"
+OUT_DIR = ADV / "../../outputs/Drive-Lab/results"
+CKPT_PATH = Path(__file__).resolve().parent / "ckpt_offline_causal.pt"
 
 
 def resize_batch_nchw(arr_nhwc: np.ndarray, size_hw: tuple[int, int]) -> torch.Tensor:
   x = torch.from_numpy(np.transpose(arr_nhwc, (0, 3, 1, 2)).astype(np.float32) / 255.0)
   if x.shape[2:] != size_hw:
-    x = F.interpolate(x, size=size_hw, mode='bilinear', align_corners=False)
+    x = F.interpolate(x, size=size_hw, mode="bilinear", align_corners=False)
   return x
 
 
@@ -57,12 +58,12 @@ def make_av2_route_vec(v0_arr: np.ndarray) -> np.ndarray:
 
 def calibrate_continuous_dev(p_dv, a_dv, scarab_dv, obs_dv, norm_reg_dv):
   """Calibrate continuous braking policy strictly on moving dev clips (protects cruise & depart)."""
-  mov = np.array([r in ('stop', 'slowdown', 'cruise') for r in norm_reg_dv])
-  stop_mask = np.array([r == 'stop' for r in norm_reg_dv])
-  nonstop_mask = np.array([r == 'cruise' for r in norm_reg_dv])
+  mov = np.array([r in ("stop", "slowdown", "cruise") for r in norm_reg_dv])
+  stop_mask = np.array([r == "stop" for r in norm_reg_dv])
+  nonstop_mask = np.array([r == "cruise" for r in norm_reg_dv])
 
   best = None
-  for mode in ('soft_continuous', 'continuous_reg', 'blend_reg'):
+  for mode in ("soft_continuous", "continuous_reg", "blend_reg"):
     taus = np.linspace(0.28, 0.78, 21)
     for tau in taus:
       preds = []
@@ -74,9 +75,9 @@ def calibrate_continuous_dev(p_dv, a_dv, scarab_dv, obs_dv, norm_reg_dv):
           continue
         p = float(p_dv[i])
         a_hat = float(a_dv[i])
-        if mode == 'continuous_reg':
+        if mode == "continuous_reg":
           a = float(np.clip(a_hat, 0.6, 2.8))
-        elif mode == 'blend_reg':
+        elif mode == "blend_reg":
           a = float(np.clip(0.5 * 1.4 + 0.5 * a_hat, 0.8, 2.6))
         else:
           w = float(np.clip((p - tau) / max(1.0 - tau, 0.15), 0.0, 1.0))
@@ -92,32 +93,32 @@ def calibrate_continuous_dev(p_dv, a_dv, scarab_dv, obs_dv, norm_reg_dv):
       ade_mov = float(ades[mov].mean())
       score = sp * 2.2 - fp * 6.0 - ade_mov
       cand = {
-        'mode': mode,
-        'moving_only': True,
-        'tau': round(float(tau), 4),
-        'dev_stop_passes': sp,
-        'dev_stop_n': int(stop_mask.sum()),
-        'dev_false_stills': fp,
-        'dev_nonstop_n': int(nonstop_mask.sum()),
-        'dev_mean_ade_m': round(ade_mov, 3),
-        'score': round(float(score), 4),
+        "mode": mode,
+        "moving_only": True,
+        "tau": round(float(tau), 4),
+        "dev_stop_passes": sp,
+        "dev_stop_n": int(stop_mask.sum()),
+        "dev_false_stills": fp,
+        "dev_nonstop_n": int(nonstop_mask.sum()),
+        "dev_mean_ade_m": round(ade_mov, 3),
+        "score": round(float(score), 4),
       }
-      if best is None or cand['score'] > best['score']:
+      if best is None or cand["score"] > best["score"]:
         best = cand
   return best
 
 
 def apply_continuous_policy(base_xy: np.ndarray, p_stop: float, a_hat: float, cfg: dict) -> np.ndarray:
   v0 = float(np.linalg.norm(base_xy[0]))
-  if v0 < 2.0 or p_stop < cfg['tau']:
+  if v0 < 2.0 or p_stop < cfg["tau"]:
     return base_xy.copy()
-  mode = cfg['mode']
-  if mode == 'continuous_reg':
+  mode = cfg["mode"]
+  if mode == "continuous_reg":
     a = float(np.clip(a_hat, 0.6, 2.8))
-  elif mode == 'blend_reg':
+  elif mode == "blend_reg":
     a = float(np.clip(0.5 * 1.4 + 0.5 * a_hat, 0.8, 2.6))
   else:
-    w = float(np.clip((p_stop - cfg['tau']) / max(1.0 - cfg['tau'], 0.15), 0.0, 1.0))
+    w = float(np.clip((p_stop - cfg["tau"]) / max(1.0 - cfg["tau"], 0.15), 0.0, 1.0))
     a = float(np.clip(w * max(a_hat, 1.25), 0.0, 2.6))
   return apply_braking(base_xy, a, hold_still=False)
 
@@ -126,43 +127,43 @@ def _eval_row(path, truth, actors=None):
   row = metrics(path, truth)
   last = float(np.linalg.norm(path[4] - path[3]))
   err = float(np.linalg.norm(path[4] - truth[4]))
-  row['predicted_still'] = bool(last <= 1.0)
-  row['stop'] = bool(last <= 1.0 and err <= 5.0)
+  row["predicted_still"] = bool(last <= 1.0)
+  row["stop"] = bool(last <= 1.0 and err <= 5.0)
   if actors is not None:
     row.update(signal_tests(path, truth, actors))
-  row['end_dx_m'] = float(path[4, 0] - truth[4, 0])
+  row["end_dx_m"] = float(path[4, 0] - truth[4, 0])
   return row
 
 
 def _summarize_group(rows, has_actors):
   s = summarize(rows)
-  s['predicted_still'] = sum(r['predicted_still'] for r in rows)
-  s['stop'] = sum(r['stop'] for r in rows)
+  s["predicted_still"] = sum(r["predicted_still"] for r in rows)
+  s["stop"] = sum(r["stop"] for r in rows)
   if has_actors:
-    for k in ('stop_3m', 'stop_7m', 'depart', 'clear', 'progress', 'clear_and_progress'):
+    for k in ("stop_3m", "stop_7m", "depart", "clear", "progress", "clear_and_progress"):
       s[k] = sum(r[k] for r in rows)
-  s['median_end_dx_m'] = round(float(np.median([r['end_dx_m'] for r in rows])), 3)
+  s["median_end_dx_m"] = round(float(np.median([r["end_dx_m"] for r in rows])), 3)
   return s
 
 
 def evaluate_frozen_ces(preds_by_model: dict[str, dict[str, np.ndarray]]) -> dict:
   specs = [
-    ('C', ADV / 'bench/results/trajectories.json', None, None, None, ('fixed', 'enriched')),
+    ("C", ADV / "bench/results/trajectories.json", None, None, None, ("fixed", "enriched")),
     (
-      'E',
-      ADV / 'study/results/trajectories.json',
-      ADV / 'study/selection.json',
-      ADV / 'study/task/sealed/index.json',
-      ADV / 'study/raw',
-      ('stop', 'stopped_car', 'red_light', 'depart', 'green_light', 'conflict', 'control'),
+      "E",
+      ADV / "study/results/trajectories.json",
+      ADV / "study/selection.json",
+      ADV / "study/task/sealed/index.json",
+      ADV / "study/raw",
+      ("stop", "stopped_car", "red_light", "depart", "green_light", "conflict", "control"),
     ),
     (
-      'S',
-      ADV / 'study/signals/results/trajectories.json',
-      ADV / 'study/signals/selection.json',
-      ADV / 'study/signals/task/sealed/index.json',
-      ADV / 'study/raw',
-      ('stop', 'red_light', 'move', 'green_approach'),
+      "S",
+      ADV / "study/signals/results/trajectories.json",
+      ADV / "study/signals/selection.json",
+      ADV / "study/signals/task/sealed/index.json",
+      ADV / "study/raw",
+      ("stop", "red_light", "move", "green_approach"),
     ),
   ]
   out = {}
@@ -175,90 +176,99 @@ def evaluate_frozen_ces(preds_by_model: dict[str, dict[str, np.ndarray]]) -> dic
       roles = json.loads(sel_p.read_text())
       index = json.loads(idx_p.read_text())
       for t in trajs:
-        k = t['case']
-        sc = Scene((raw_dir / roles[k]['record']).resolve())
-        scenes[k] = sc.actors(sc.seconds(index[k]['stamp']))
+        k = t["case"]
+        sc = Scene((raw_dir / roles[k]["record"]).resolve())
+        scenes[k] = sc.actors(sc.seconds(index[k]["stamp"]))
     rows = []
     for t in trajs:
-      k = t['case']
-      truth = xy(t['observed'])
+      k = t["case"]
+      truth = xy(t["observed"])
       actors = scenes.get(k)
       for mn in model_names:
-        rows.append({'case': k, 'panel': t['panel'], 'subtype': t.get('subtype', ''), 'model': mn, **_eval_row(preds_by_model[mn][k], truth, actors)})
+        rows.append(
+          {"case": k, "panel": t["panel"], "subtype": t.get("subtype", ""), "model": mn, **_eval_row(preds_by_model[mn][k], truth, actors)}
+        )
     out[code] = {}
     for g in groups:
-      gr = [r for r in rows if g in (r['panel'], r['subtype'])]
+      gr = [r for r in rows if g in (r["panel"], r["subtype"])]
       if gr:
-        out[code][g] = {mn: _summarize_group([r for r in gr if r['model'] == mn], has_actors) for mn in model_names}
+        out[code][g] = {mn: _summarize_group([r for r in gr if r["model"] == mn], has_actors) for mn in model_names}
   return out
 
 
 def render_markdown(rep: dict) -> str:
-  lat = rep['latency']
+  lat = rep["latency"]
+  moving = rep["auc_classes"]["E_mov"]
+  traffic = rep["auc_classes"]["E_stop_vs_moving_traffic"]
+  auc = rep["test_auc"]
+  mps = f", {lat['mps_ms']:.2f} ms on MPS" if "mps_ms" in lat else ""
   lines = [
-    '# Unified 20 Hz E2E Urban Planner — Stage 1 Offline AV2 Pretraining Report',
-    '',
-    'Zero-leakage training on `410` disjoint AV2 clips (`328` train / `82` dev, 25% Scarab modality dropout so RGB branches learn stand-alone semantics), ',
-    'calibrated strictly on moving dev clips with continuous deceleration (protecting `E/depart` and `C/fixed`), evaluated once on sealed `C`, `E`, and `S`.',
-    '',
-    f"- **Parameters:** `{rep['params']:,}` (20 Hz `TinyE2EVision` narrow + upper-FOV + DeepSets BEV + Route + Scarab bridge)",
-    f"- **Single-frame latency (batch=1):** CPU `{lat['cpu_ms']:.2f} ms`" + (f" · MPS `{lat['mps_ms']:.2f} ms`" if 'mps_ms' in lat else ''),
-    f"- **AV2 Dev (3-seed mean / ensemble):** Stop AUC `{rep['dev_stop_auc']:.3f}` · Decel MAE `{rep['dev_decel_mae']:.3f} m/s²` · Plan ADE `{rep['dev_plan_ade_m']:.2f} m`",
-    f"- **Calibrated Policy:** `{rep['dev_policy']['mode']}` (`tau={rep['dev_policy']['tau']:.2f}`, dev stop `{rep['dev_policy']['dev_stop_passes']}/{rep['dev_policy']['dev_stop_n']}`, dev false stills `{rep['dev_policy']['dev_false_stills']}/{rep['dev_policy']['dev_nonstop_n']}`)",
-    f"- **Checkpoint:** `{rep['checkpoint']}`",
-    '',
-    '## Frozen Real-World AUCs (Single-Shot)',
-    '',
-    f"- **E (all / moving):** `{rep['test_auc']['E_all']:.3f}` / `{rep['test_auc']['E_mov']:.3f}`",
-    f"- **S (stop):** `{rep['test_auc']['S']:.3f}`",
-    f"- **C (slowdown):** `{rep['test_auc']['C_slow']:.3f}`",
-    '',
-    '## Sealed `C` / `E` / `S` Comparison vs Stock Scarab',
-    '',
-    '| Set / Group | Model | Stop | Depart | Clear+Prog | Pred Still | ADE (m) | 5 s Err (m) |',
-    '|---|---|---:|---:|---:|---:|---:|---:|',
+    "# Offline planner with past-only motion",
+    "",
+    "The model trained on 328 Argoverse 2 recordings. Another 82 recordings supplied the development scores and threshold. "
+    "Both crops use the final input exposure. Only preceding poses or a past vehicle speed reading contribute to the motion input.",
+    "",
+    f"The planner has {rep['params']:,} parameters. Single-frame inference took {lat['cpu_ms']:.2f} ms on CPU{mps}.",
+    f"The three-seed ensemble scored {rep['dev_stop_auc']:.4f} stop AUC, {rep['dev_decel_mae']:.3f} m/s² mean absolute deceleration error and {rep['dev_plan_ade_m']:.3f} m average displacement error on development clips.",
+    f"At threshold {rep['dev_policy']['tau']:.3f}, the development policy passed {rep['dev_policy']['dev_stop_passes']} of {rep['dev_policy']['dev_stop_n']} stops and recorded {rep['dev_policy']['dev_false_stills']} false standstills in {rep['dev_policy']['dev_nonstop_n']} non-stop cases.",
+    "",
+    f"The simulator and shadow replay start from the single best development seed in `{rep['checkpoint']}`. The offline tables use the ensemble.",
+    "",
+    "## Previously inspected regression cases",
+    "",
+    f"- Stop versus departure AUC was {auc['E_all']:.3f}. The moving-only subset contains {moving['stop']} stops and {moving['other']} other cases, so its AUC is undefined.",
+    f"- Stop versus moving control and conflict traffic AUC was {auc['E_stop_vs_moving_traffic']:.3f} on {traffic['stop']} stops and {traffic['other']} other cases.",
+    f"- Signal stop versus move AUC was {auc['S']:.3f}.",
+    f"- On fixed C clips, AUC for moving at most 2 m between seconds four and five was {auc['C_slow']:.3f}.",
+    "",
+    "## Scarab paths with and without learned deceleration",
+    "",
+    "The learned model adjusts the deceleration on an existing Scarab path. The RGB-only row omits Scarab hidden features from the adjustment model while retaining the base path.",
+    "",
+    "| Set / Group | Model | Stop | Depart | Clear+Prog | Pred Still | ADE (m) | 5 s Err (m) |",
+    "|---|---|---:|---:|---:|---:|---:|---:|",
   ]
-  for code in ('E', 'S', 'C'):
-    for g, vals in rep['frozen_eval'][code].items():
-      for mn in ('stock_scarab', 'e2e_offline_av2', 'e2e_offline_rgb_only'):
+  for code in ("E", "S", "C"):
+    for g, vals in rep["frozen_eval"][code].items():
+      for mn in ("stock_scarab", "e2e_offline_av2", "e2e_offline_rgb_only"):
         s = vals[mn]
         lines.append(
           f"| `{code}/{g}` | `{mn}` | {s.get('stop', '—')}/{s['n']} | {s.get('depart', '—')} | "
           f"{s.get('clear_and_progress', '—')} | {s['predicted_still']}/{s['n']} | {s['ade_m']:.2f} | {s['endpoint_m']:.2f} |"
         )
-  lines.append('')
-  return '\n'.join(lines)
+  lines.append("")
+  return "\n".join(lines)
 
 
 def main():
   t0 = time.monotonic()
-  z_tr = np.load(PROBE_V2 / 'train_v2.npz')
-  meta_tr = json.loads((PROBE_V2 / 'train_v2_meta.json').read_text())
-  clips = meta_tr['clips']
-  regimes = [c['regime'] for c in clips]
-  norm_reg = ['stop' if r == 'sig_stop' else ('cruise' if r == 'sig_move' else r) for r in regimes]
-  y_stop = np.array([1.0 if r in ('stop', 'sig_stop', 'hold_still') else 0.0 for r in regimes], dtype=np.float32)
-  y_dec = np.clip(z_tr['opt_decel'].astype(np.float32), 0.0, 3.5)
-  hidden_all = z_tr['hidden'].astype(np.float32)
-  scarab_all = z_tr['scarab_xy'].astype(np.float32)
-  obs_all = z_tr['obs_xy'].astype(np.float32)
-  v0_all = z_tr['obs_v0'].astype(np.float32)
+  z_tr = np.load(PROBE_V2 / "train_v2.npz")
+  meta_tr = json.loads((PROBE_V2 / "train_v2_meta.json").read_text())
+  clips = meta_tr["clips"]
+  regimes = [c["regime"] for c in clips]
+  norm_reg = ["stop" if r == "sig_stop" else ("cruise" if r == "sig_move" else r) for r in regimes]
+  y_stop = np.array([1.0 if r in ("stop", "sig_stop", "hold_still") else 0.0 for r in regimes], dtype=np.float32)
+  y_dec = np.clip(z_tr["opt_decel"].astype(np.float32), 0.0, 3.5)
+  hidden_all = z_tr["hidden"].astype(np.float32)
+  scarab_all = z_tr["scarab_xy"].astype(np.float32)
+  obs_all = z_tr["obs_xy"].astype(np.float32)
+  v0_all = cached("train")
   route_all = make_av2_route_vec(v0_all)
 
   # Downsample real AV2 frames to exact planner input dimensions (narrow 64x128, upper 48x128).
-  img_n_all = resize_batch_nchw(z_tr['rgb_narrow'][:, 0], (64, 128))
-  img_u_all = resize_batch_nchw(z_tr['rgb_upper'], (48, 128))
+  img_n_all = resize_batch_nchw(z_tr["rgb_narrow"][:, -1], (64, 128))
+  img_u_all = resize_batch_nchw(z_tr["rgb_upper"], (48, 128))
 
-  z_te_feat = np.load(PROBE_V1 / 'test_features.npz')
-  z_te_rgb = np.load(PROBE_V2 / 'test_rgb.npz')
-  meta_te = json.loads((PROBE_V1 / 'test_meta.json').read_text())['cases']
-  hidden_te = z_te_feat['hidden'].astype(np.float32)
-  scarab_te = z_te_feat['scarab_xy'].astype(np.float32)
-  obs_te = z_te_feat['obs_xy'].astype(np.float32)
-  v0_te = np.linalg.norm(obs_te[:, 0], axis=1).astype(np.float32)
+  z_te_feat = np.load(PROBE_V1 / "test_features.npz")
+  z_te_rgb = np.load(PROBE_V2 / "test_rgb.npz")
+  meta_te = json.loads((PROBE_V1 / "test_meta.json").read_text())["cases"]
+  hidden_te = z_te_feat["hidden"].astype(np.float32)
+  scarab_te = z_te_feat["scarab_xy"].astype(np.float32)
+  obs_te = z_te_feat["obs_xy"].astype(np.float32)
+  v0_te = cached("test")
   route_te = make_av2_route_vec(v0_te)
-  img_n_te = resize_batch_nchw(z_te_rgb['rgb_narrow'][:, 0], (64, 128))
-  img_u_te = resize_batch_nchw(z_te_rgb['rgb_upper'], (48, 128))
+  img_n_te = resize_batch_nchw(z_te_rgb["rgb_narrow"][:, -1], (64, 128))
+  img_u_te = resize_batch_nchw(z_te_rgb["rgb_upper"], (48, 128))
 
   tr_idx, dv_idx = stratified_split(regimes, dev_frac=0.2, seed=20261219)
   assert set(tr_idx).isdisjoint(set(dv_idx))
@@ -269,8 +279,8 @@ def main():
   h_all_s = (hidden_all - sc_mean) / sc_std
   h_te_s = (hidden_te - sc_mean) / sc_std
 
-  dev = torch.device('mps' if torch.backends.mps.is_available() else 'cpu')
-  print(f'Training E2EUrbanPlanner Stage 1 on {dev} (train={len(tr_idx)}, dev={len(dv_idx)})...', flush=True)
+  dev = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
+  print(f"Training E2EUrbanPlanner Stage 1 on {dev} (train={len(tr_idx)}, dev={len(dv_idx)})...", flush=True)
 
   t_r_all = torch.from_numpy(route_all)
   t_h_all = torch.from_numpy(h_all_s)
@@ -332,11 +342,7 @@ def main():
 
         opt.zero_grad()
         out = model(inb, iub, rb, scarab_hidden=hb, has_scarab=hs)
-        loss = (
-          bce(out['stop_logit'], ys)
-          + 0.35 * F.smooth_l1_loss(out['decel_mps2'], yd)
-          + 0.12 * F.smooth_l1_loss(out['plan_xy'], xy_gt)
-        )
+        loss = bce(out["stop_logit"], ys) + 0.35 * F.smooth_l1_loss(out["decel_mps2"], yd) + 0.12 * F.smooth_l1_loss(out["plan_xy"], xy_gt)
         loss.backward()
         nn.utils.clip_grad_norm_(model.parameters(), 2.0)
         opt.step()
@@ -345,10 +351,12 @@ def main():
       model.eval()
       with torch.no_grad():
         od = model(t_in_dv, t_iu_dv, t_r_dv, scarab_hidden=t_h_dv, has_scarab=torch.ones(len(dv_idx), device=dev))
-        pd = torch.sigmoid(od['stop_logit']).cpu().numpy()
-        ad = np.clip(od['decel_mps2'].cpu().numpy(), 0.0, 3.5)
-        xyd = od['plan_xy'].cpu().numpy()
-        auc = roc_auc(y_stop[dv_idx], pd) or 0.5
+        pd = torch.sigmoid(od["stop_logit"]).cpu().numpy()
+        ad = np.clip(od["decel_mps2"].cpu().numpy(), 0.0, 3.5)
+        xyd = od["plan_xy"].cpu().numpy()
+        auc = roc_auc(y_stop[dv_idx], pd)
+        if auc is None:
+          raise ValueError("single-class development split")
         mae = float(np.mean(np.abs(ad - y_dec[dv_idx])))
         plan_ade = float(np.linalg.norm(xyd - obs_all[dv_idx], axis=2).mean())
         sc = auc - 0.12 * mae - 0.02 * plan_ade
@@ -361,11 +369,11 @@ def main():
     model.eval()
     with torch.no_grad():
       ot = model(t_in_te, t_iu_te, t_r_te, scarab_hidden=t_h_te, has_scarab=torch.ones(len(meta_te), device=dev))
-      pt = torch.sigmoid(ot['stop_logit']).cpu().numpy()
-      at = np.clip(ot['decel_mps2'].cpu().numpy(), 0.0, 3.5)
+      pt = torch.sigmoid(ot["stop_logit"]).cpu().numpy()
+      at = np.clip(ot["decel_mps2"].cpu().numpy(), 0.0, 3.5)
       ot_r = model(t_in_te, t_iu_te, t_r_te, scarab_hidden=None, has_scarab=torch.zeros(len(meta_te), device=dev))
-      pt_r = torch.sigmoid(ot_r['stop_logit']).cpu().numpy()
-      at_r = np.clip(ot_r['decel_mps2'].cpu().numpy(), 0.0, 3.5)
+      pt_r = torch.sigmoid(ot_r["stop_logit"]).cpu().numpy()
+      at_r = np.clip(ot_r["decel_mps2"].cpu().numpy(), 0.0, 3.5)
 
     p_dv_list.append(best_dv[0])
     a_dv_list.append(best_dv[1])
@@ -374,7 +382,8 @@ def main():
     a_te_list.append(at)
     p_te_rgb_list.append(pt_r)
     a_te_rgb_list.append(at_r)
-    print(f'  seed={sd} | dev AUC={best_dv[3]:.3f} MAE={best_dv[4]:.3f} planADE={best_dv[5]:.2f}m', flush=True)
+    print(f"  seed={sd} | dev AUC={best_dv[3]:.3f} MAE={best_dv[4]:.3f} planADE={best_dv[5]:.2f}m", flush=True)
+    torch.save({"state_dict": best_st, "seed": sd, "motion": METHOD}, CKPT_PATH.with_name(f"causal_seed_{sd}.pt"))
     if best_dv[3] > best_seed_auc:
       best_seed_auc = best_dv[3]
       best_seed_state = best_st
@@ -387,15 +396,15 @@ def main():
   p_te_r = np.mean(p_te_rgb_list, axis=0)
   a_te_r = np.mean(a_te_rgb_list, axis=0)
 
-  # Sanity check: zero NaNs.
+  # Reject invalid predictions.
   assert np.isfinite(p_te).all() and np.isfinite(a_te).all() and np.isfinite(p_dv).all()
 
-  dev_auc = float(roc_auc(y_stop[dv_idx], p_dv) or 0.5)
+  dev_auc = float(roc_auc(y_stop[dv_idx], p_dv))
   dev_mae = float(np.mean(np.abs(a_dv - y_dec[dv_idx])))
   dev_plan_ade = float(np.linalg.norm(xy_dv - obs_all[dv_idx], axis=2).mean())
 
   pol = calibrate_continuous_dev(p_dv, a_dv, scarab_all[dv_idx], obs_all[dv_idx], [norm_reg[i] for i in dv_idx])
-  print(f'Ensemble dev AUC={dev_auc:.3f} MAE={dev_mae:.3f} planADE={dev_plan_ade:.2f}m | policy={pol}', flush=True)
+  print(f"Ensemble dev AUC={dev_auc:.3f} MAE={dev_mae:.3f} planADE={dev_plan_ade:.2f}m | policy={pol}", flush=True)
 
   # Save single best-dev seed checkpoint for Stage-2 MetaDrive DAgger initialization.
   ref_model = E2EUrbanPlanner()
@@ -404,66 +413,82 @@ def main():
   latency = benchmark_latency(ref_model)
   torch.save(
     {
-      'state_dict': best_seed_state,
-      'sc_mean': sc_mean,
-      'sc_std': sc_std,
-      'dev_policy': pol,
-      'params': n_params,
-      'latency': latency,
+      "state_dict": best_seed_state,
+      "sc_mean": torch.tensor(sc_mean),
+      "sc_std": torch.tensor(sc_std),
+      "dev_policy": pol,
+      "params": n_params,
+      "latency": latency,
     },
     CKPT_PATH,
   )
 
-  # Compute frozen test AUCs (single-shot).
+  # Previously inspected regression checks. The development threshold is already fixed.
   def _mask_auc(pred, mask, labels):
     idx = np.flatnonzero(mask)
-    return round(float(roc_auc(labels[idx], pred[idx]) or 0.5), 4)
+    if len(np.unique(labels[idx])) < 2:
+      return None
+    return round(float(roc_auc(labels[idx], pred[idx])), 4)
 
-  e_all_m = np.array([c['study'] == 'E' and c['panel'] in ('stop', 'depart') for c in meta_te])
-  e_all_y = np.array([1 if c['panel'] == 'stop' else 0 for c in meta_te])
-  e_mov_m = np.array([c['study'] == 'E' and c['panel'] in ('stop', 'depart') and float(v0_te[i]) >= 2.0 for i, c in enumerate(meta_te)])
-  e_mov_y = np.array([1 if c['panel'] == 'stop' else 0 for c in meta_te])
-  s_m = np.array([c['study'] == 'S' and c['panel'] in ('stop', 'move') for c in meta_te])
-  s_y = np.array([1 if c['panel'] == 'stop' else 0 for c in meta_te])
-  c_m = np.array([c['study'] == 'C' and c['panel'] == 'fixed' for c in meta_te])
+  e_all_m = np.array([c["study"] == "E" and c["panel"] in ("stop", "depart") for c in meta_te])
+  e_all_y = np.array([1 if c["panel"] == "stop" else 0 for c in meta_te])
+  e_mov_m = np.array([c["study"] == "E" and c["panel"] in ("stop", "depart") and float(v0_te[i]) >= 2.0 for i, c in enumerate(meta_te)])
+  e_mov_y = np.array([1 if c["panel"] == "stop" else 0 for c in meta_te])
+  s_m = np.array([c["study"] == "S" and c["panel"] in ("stop", "move") for c in meta_te])
+  s_y = np.array([1 if c["panel"] == "stop" else 0 for c in meta_te])
+  c_m = np.array([c["study"] == "C" and c["panel"] == "fixed" for c in meta_te])
   c_y = np.array([1 if float(np.linalg.norm(obs_te[i, 4] - obs_te[i, 3])) <= 2.0 else 0 for i in range(len(meta_te))])
 
+  traffic_m = np.array(
+    [c["study"] == "E" and c["panel"] in ("stop", "control", "conflict") and float(v0_te[i]) >= 2.0 for i, c in enumerate(meta_te)]
+  )
   test_auc = {
-    'E_all': _mask_auc(p_te, e_all_m, e_all_y),
-    'E_mov': _mask_auc(p_te, e_mov_m, e_mov_y),
-    'S': _mask_auc(p_te, s_m, s_y),
-    'C_slow': _mask_auc(p_te, c_m, c_y),
-    'E_mov_rgb_only': _mask_auc(p_te_r, e_mov_m, e_mov_y),
-    'S_rgb_only': _mask_auc(p_te_r, s_m, s_y),
+    "E_stop_vs_moving_traffic": _mask_auc(p_te, traffic_m, e_all_y),
+    "E_all": _mask_auc(p_te, e_all_m, e_all_y),
+    "E_mov": _mask_auc(p_te, e_mov_m, e_mov_y),
+    "S": _mask_auc(p_te, s_m, s_y),
+    "C_slow": _mask_auc(p_te, c_m, c_y),
+    "E_mov_rgb_only": _mask_auc(p_te_r, e_mov_m, e_mov_y),
+    "S_rgb_only": _mask_auc(p_te_r, s_m, s_y),
   }
 
-  preds = {'stock_scarab': {}, 'e2e_offline_av2': {}, 'e2e_offline_rgb_only': {}}
+  preds = {"stock_scarab": {}, "e2e_offline_av2": {}, "e2e_offline_rgb_only": {}}
   for i, cm in enumerate(meta_te):
-    k = cm['case']
-    preds['stock_scarab'][k] = scarab_te[i].copy()
-    preds['e2e_offline_av2'][k] = apply_continuous_policy(scarab_te[i], float(p_te[i]), float(a_te[i]), pol)
-    preds['e2e_offline_rgb_only'][k] = apply_continuous_policy(scarab_te[i], float(p_te_r[i]), float(a_te_r[i]), pol)
+    k = cm["case"]
+    preds["stock_scarab"][k] = scarab_te[i].copy()
+    preds["e2e_offline_av2"][k] = apply_continuous_policy(scarab_te[i], float(p_te[i]), float(a_te[i]), pol)
+    preds["e2e_offline_rgb_only"][k] = apply_continuous_policy(scarab_te[i], float(p_te_r[i]), float(a_te_r[i]), pol)
 
   frozen_eval = evaluate_frozen_ces(preds)
   rep = {
-    'timestamp': time.strftime('%Y-%m-%dT%H:%M:%S'),
-    'elapsed_s': round(time.monotonic() - t0, 1),
-    'dataset': {'total': len(regimes), 'train_n': len(tr_idx), 'dev_n': len(dv_idx)},
-    'params': n_params,
-    'latency': latency,
-    'dev_stop_auc': round(dev_auc, 4),
-    'dev_decel_mae': round(dev_mae, 4),
-    'dev_plan_ade_m': round(dev_plan_ade, 3),
-    'dev_policy': pol,
-    'test_auc': test_auc,
-    'checkpoint': str(CKPT_PATH),
-    'frozen_eval': frozen_eval,
+    "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
+    "elapsed_s": round(time.monotonic() - t0, 1),
+    "dataset": {"total": len(regimes), "train_n": len(tr_idx), "dev_n": len(dv_idx)},
+    "params": n_params,
+    "latency": latency,
+    "dev_stop_auc": round(dev_auc, 4),
+    "dev_decel_mae": round(dev_mae, 4),
+    "dev_plan_ade_m": round(dev_plan_ade, 3),
+    "dev_policy": pol,
+    "test_auc": test_auc,
+    "auc_classes": {
+      k: {"stop": int((e_all_y[m] == 1).sum()), "other": int((e_all_y[m] == 0).sum())}
+      for k, m in [("E_mov", e_mov_m), ("E_stop_vs_moving_traffic", traffic_m)]
+    },
+    "motion_features": METHOD,
+    "rgb_frame": "anchor",
+    "checkpoint_sha256": checksum(CKPT_PATH),
+    "split": {"train_rows": tr_idx.tolist(), "dev_rows": dv_idx.tolist()},
+    "test_role": "Previously seen development data. No model or threshold selection from this run.",
+    "test_paths": "Each adapted path uses Scarab geometry with learned deceleration.",
+    "checkpoint": CKPT_PATH.name,
+    "frozen_eval": frozen_eval,
   }
   OUT_DIR.mkdir(parents=True, exist_ok=True)
-  (OUT_DIR / 'e2e-offline-report.json').write_text(json.dumps(rep, indent=2) + '\n')
-  (OUT_DIR / 'e2e-offline-report.md').write_text(render_markdown(rep))
+  (OUT_DIR / "e2e-offline-report.json").write_text(json.dumps(rep, indent=2) + "\n")
+  (OUT_DIR / "e2e-offline-report.md").write_text(render_markdown(rep))
   print(f"Wrote {OUT_DIR / 'e2e-offline-report.json'} and .md in {rep['elapsed_s']}s", flush=True)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
   main()

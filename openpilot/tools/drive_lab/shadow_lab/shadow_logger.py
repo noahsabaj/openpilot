@@ -8,8 +8,19 @@ from __future__ import annotations
 
 import argparse
 import json
-from pathlib import Path
+import os
 import sys
+from pathlib import Path
+
+# Dispatch before importing either model runtime. Never mix the two capnp schema roots.
+if __name__ == "__main__" and any(arg.split("=")[0] in ("--forester-rlog", "--public-corpus") for arg in sys.argv[1:]):
+    home = Path(__file__).resolve().parents[1]
+    dbc = home / "opendbc-forester"
+    exe = dbc / ".venv/bin/python"
+    if not exe.is_file():
+        raise SystemExit("Install the isolated passive opendbc environment first.")
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join((str(home), str(dbc))), "PYTHONNOUSERSITE": "1"}
+    os.execve(str(exe), [str(exe), "-B", "-m", "forester.passive", *sys.argv[1:]], env)
 
 import numpy as np
 import torch
@@ -17,162 +28,154 @@ import torch.nn.functional as F
 
 ADV = Path(__file__).resolve().parents[1]
 if str(ADV) not in sys.path:
-  sys.path.insert(0, str(ADV))
+    sys.path.insert(0, str(ADV))
 
+from e2e_planner.causal import cached, checksum
 from e2e_planner.model import E2EUrbanPlanner
 
-PROBE_V1 = ADV / 'study/probe'
-PROBE_V2 = ADV / 'study/probe_v2'
-DEFAULT_CKPT = ADV / 'e2e_planner/ckpt_offline_av2.pt'
-CONFLICT_BEV = ADV / '../../outputs/Drive-Lab/results/surround/conflict-bev-report.json'
-DEFAULT_OUT = ADV / '../../outputs/Drive-Lab/results/shadow/shadow-events.jsonl'
+PROBE_V1 = ADV / "study/probe"
+PROBE_V2 = ADV / "study/probe_v2"
+DEFAULT_CKPT = ADV / "e2e_planner/ckpt_offline_causal.pt"
+CONFLICT_BEV = ADV / "../../outputs/Drive-Lab/results/shadow/past-ring.json"
+DEFAULT_OUT = ADV / "../../outputs/Drive-Lab/results/shadow/shadow-events.jsonl"
 
 
 def _resize_one_chw(img_hwc: np.ndarray, size_hw: tuple[int, int]) -> torch.Tensor:
-  x = torch.from_numpy(np.transpose(img_hwc, (2, 0, 1)).astype(np.float32) / 255.0).unsqueeze(0)
-  if x.shape[2:] != size_hw:
-    x = F.interpolate(x, size=size_hw, mode='bilinear', align_corners=False)
-  return x
+    x = torch.from_numpy(np.transpose(img_hwc, (2, 0, 1)).astype(np.float32) / 255.0).unsqueeze(0)
+    if x.shape[2:] != size_hw:
+        x = F.interpolate(x, size=size_hw, mode="bilinear", align_corners=False)
+    return x
 
 
 def _make_route_vec(v0: float) -> torch.Tensor:
-  vec = np.zeros((1, 24), dtype=np.float32)
-  for j, ds in enumerate((5.0, 15.0, 30.0)):
-    vec[0, j * 4 + 0] = ds / 30.0
-    vec[0, j * 4 + 3] = 1.0
-  vec[0, 12] = 1.0
-  vec[0, 20] = float(np.clip(v0 / 15.0, 0.0, 2.5))
-  vec[0, 21] = float(np.clip(max(v0, 10.0) / 15.0, 0.0, 2.5))
-  vec[0, 22] = 1.5
-  return torch.from_numpy(vec)
+    vec = np.zeros((1, 24), dtype=np.float32)
+    for j, ds in enumerate((5.0, 15.0, 30.0)):
+        vec[0, j * 4 + 0] = ds / 30.0
+        vec[0, j * 4 + 3] = 1.0
+    vec[0, 12] = 1.0
+    vec[0, 20] = float(np.clip(v0 / 15.0, 0.0, 2.5))
+    vec[0, 21] = float(np.clip(max(v0, 10.0) / 15.0, 0.0, 2.5))
+    vec[0, 22] = 1.5
+    return torch.from_numpy(vec)
 
 
 def _load_bev_alerts() -> dict[str, dict]:
-  if not CONFLICT_BEV.exists():
-    return {}
-  data = json.loads(CONFLICT_BEV.read_text())
-  out: dict[str, dict] = {}
-  for row in data.get('cases', []):
-    cid = row.get('case')
-    if not cid:
-      continue
-    all7 = (row.get('layouts') or {}).get('all_seven') or {}
-    alerts = all7.get('t0_scarab_alerts') or []
-    win_alerts = sum(int(v) for v in (all7.get('window_alert_counts') or {}).values())
-    out[cid] = {
-      'bev_alert_count': int(len(alerts)),
-      'bev_window_alerts': win_alerts,
-      'bev_min_ttc_s': min((float(a['ttc_s']) for a in alerts if a.get('ttc_s') is not None), default=None),
-      'bev_roles': sorted({str(a.get('kind', '')) for a in alerts if a.get('kind')}),
-    }
-  return out
-
-
-def _forester_rlog_stub(rlog_path: Path) -> None:
-  if not rlog_path.exists():
-    raise FileNotFoundError(f'Forester rlog not found: {rlog_path}')
-  print(
-    f'[PASSIVE ONLY | dashcamOnly=True] Forester rlog validated at {rlog_path} ({rlog_path.stat().st_size} bytes). '
-    'Run `forester/can_audit_cli.py` for full CAN/SET_3 audit; zero actuation outputs emitted.',
-    flush=True,
-  )
+    data = json.loads(CONFLICT_BEV.read_text())
+    if data["schema"] != "ring-before-decision-v1" or data["feature_hash"] != checksum(PROBE_V1 / "test_features.npz"):
+        raise ValueError("rebuild the time-aligned camera sidecar")
+    out = {}
+    for cid, rows in data["cases"].items():
+        alerts = rows["alerts"]
+        out[cid] = {
+            "bev_alert_count": int(len(alerts)),
+            "bev_min_ttc_s": min((float(a["ttc_s"]) for a in alerts if a.get("ttc_s") is not None), default=None),
+            "bev_kinds": sorted({str(a["kind"]) for a in alerts}),
+        }
+    return out
 
 
 def main():
-  p = argparse.ArgumentParser(description=__doc__)
-  p.add_argument('--ckpt', type=Path, default=DEFAULT_CKPT)
-  p.add_argument('--out', type=Path, default=DEFAULT_OUT)
-  p.add_argument('--forester-rlog', type=Path, default=None)
-  args = p.parse_args()
+    p = argparse.ArgumentParser(
+        description=__doc__,
+        epilog="For passive CAN data use --forester-rlog LOCAL_FILE [--trace] [--out NEW.json]. Use --public-corpus PATH for pinned recordings.",
+    )
+    p.add_argument("--ckpt", type=Path, default=DEFAULT_CKPT)
+    p.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    args = p.parse_args()
 
-  if args.forester_rlog is not None:
-    _forester_rlog_stub(args.forester_rlog)
-    return
+    ck = torch.load(args.ckpt, map_location="cpu", weights_only=True)
+    torch.set_num_threads(1)
+    model = E2EUrbanPlanner()
+    model.load_state_dict(ck["state_dict"])
+    model.eval()
+    sc_mean = np.asarray(ck["sc_mean"], dtype=np.float32)
+    sc_std = np.asarray(ck["sc_std"], dtype=np.float32)
+    tau = float(ck.get("dev_policy", {}).get("tau", 0.5))
 
-  ck = torch.load(args.ckpt, map_location='cpu', weights_only=False)
-  model = E2EUrbanPlanner()
-  model.load_state_dict(ck['state_dict'])
-  model.eval()
-  sc_mean = np.asarray(ck['sc_mean'], dtype=np.float32)
-  sc_std = np.asarray(ck['sc_std'], dtype=np.float32)
-  tau = float(ck.get('dev_policy', {}).get('tau', 0.5))
+    z_feat = np.load(PROBE_V1 / "test_features.npz")
+    z_rgb = np.load(PROBE_V2 / "test_rgb.npz")
+    cases = json.loads((PROBE_V1 / "test_meta.json").read_text())["cases"]
+    v0_input = cached("test")
+    narrow = z_rgb["rgb_narrow"][:, -1]
+    upper = z_rgb["rgb_upper"]
+    bev_map = _load_bev_alerts()
 
-  z_feat = np.load(PROBE_V1 / 'test_features.npz')
-  z_rgb = np.load(PROBE_V2 / 'test_rgb.npz')
-  cases = json.loads((PROBE_V1 / 'test_meta.json').read_text())['cases']
-  bev_map = _load_bev_alerts()
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    events = []
+    with torch.no_grad():
+        for i, cm in enumerate(cases):
+            if cm["study"] not in ("E", "S"):
+                continue
+            cid = cm["case"]
+            sc_xy = z_feat["scarab_xy"][i].astype(np.float32)
+            v0 = float(v0_input[i])
+            sc_last = float(np.linalg.norm(sc_xy[4] - sc_xy[3]))
+            h_std = torch.from_numpy(((z_feat["hidden"][i] - sc_mean) / sc_std).astype(np.float32)).unsqueeze(0)
+            img_n = _resize_one_chw(narrow[i], (64, 128))
+            img_u = _resize_one_chw(upper[i], (48, 128))
+            route = _make_route_vec(v0)
 
-  args.out.parent.mkdir(parents=True, exist_ok=True)
-  events = []
-  with torch.no_grad():
-    for i, cm in enumerate(cases):
-      if cm['study'] not in ('E', 'S'):
-        continue
-      cid = cm['case']
-      sc_xy = z_feat['scarab_xy'][i].astype(np.float32)
-      obs_xy = z_feat['obs_xy'][i].astype(np.float32)
-      v0 = float(np.linalg.norm(obs_xy[0]))
-      sc_last = float(np.linalg.norm(sc_xy[4] - sc_xy[3]))
-      obs_last = float(np.linalg.norm(obs_xy[4] - obs_xy[3]))
-      h_std = torch.from_numpy(((z_feat['hidden'][i] - sc_mean) / sc_std).astype(np.float32)).unsqueeze(0)
-      img_n = _resize_one_chw(z_rgb['rgb_narrow'][i, 0], (64, 128))
-      img_u = _resize_one_chw(z_rgb['rgb_upper'][i], (48, 128))
-      route = _make_route_vec(v0)
+            out_s = model(img_n, img_u, route, scarab_hidden=h_std, has_scarab=torch.ones(1))
+            out_r = model(img_n, img_u, route, scarab_hidden=None, has_scarab=torch.zeros(1))
 
-      out_s = model(img_n, img_u, route, scarab_hidden=h_std, has_scarab=torch.ones(1))
-      out_r = model(img_n, img_u, route, scarab_hidden=None, has_scarab=torch.zeros(1))
+            p_stop = float(torch.sigmoid(out_s["stop_logit"]).item())
+            p_stop_rgb = float(torch.sigmoid(out_r["stop_logit"]).item())
+            decel = float(out_s["decel_mps2"].item())
+            plan_xy = out_s["plan_xy"][0].numpy()
 
-      p_stop = float(torch.sigmoid(out_s['stop_logit']).item())
-      p_stop_rgb = float(torch.sigmoid(out_r['stop_logit']).item())
-      decel = float(out_s['decel_mps2'].item())
-      plan_xy = out_s['plan_xy'][0].numpy()
+            # Divergence flags (computed strictly from model outputs + BEV alerts, NOT ground truth!).
+            steer_div_m = float(abs(plan_xy[4, 1] - sc_xy[4, 1]))
+            lon_div_m = float(abs(plan_xy[4, 0] - sc_xy[4, 0]))
+            sc_wants_go = sc_last > 2.5
+            e2e_wants_stop = p_stop >= tau and v0 >= 1.5
+            brake_disagree = bool((e2e_wants_stop and sc_wants_go) or ((not e2e_wants_stop) and sc_last <= 1.0))
+            rgb_vs_sc_disagree = bool(abs(p_stop - p_stop_rgb) >= 0.35)
+            bev = bev_map.get(cid, {"bev_alert_count": 0, "bev_min_ttc_s": None, "bev_roles": []})
 
-      # Divergence flags (computed strictly from model outputs + BEV alerts, NOT ground truth!).
-      steer_div_m = float(abs(plan_xy[4, 1] - sc_xy[4, 1]))
-      lon_div_m = float(abs(plan_xy[4, 0] - sc_xy[4, 0]))
-      sc_wants_go = sc_last > 2.5
-      e2e_wants_stop = p_stop >= tau and v0 >= 1.5
-      brake_disagree = bool((e2e_wants_stop and sc_wants_go) or ((not e2e_wants_stop) and sc_last <= 1.0))
-      rgb_vs_sc_disagree = bool(abs(p_stop - p_stop_rgb) >= 0.35)
-      bev = bev_map.get(cid, {'bev_alert_count': 0, 'bev_min_ttc_s': None, 'bev_roles': []})
+            # Priority score for mining into DAgger / human shadow review queue.
+            score = (
+                (2.0 if brake_disagree else 0.0)
+                + (1.0 if rgb_vs_sc_disagree else 0.0)
+                + min(steer_div_m / 3.0, 2.0)
+                + min(lon_div_m / 18.0, 1.5)
+                + min(bev["bev_alert_count"] * 0.6, 1.8)
+                + (1.2 if (bev["bev_min_ttc_s"] is not None and bev["bev_min_ttc_s"] <= 3.0) else 0.0)
+            )
+            # Read targets only after every prediction and ranking field has been finalized.
+            obs_xy = z_feat["obs_xy"][i].astype(np.float32)
+            obs_last = float(np.linalg.norm(obs_xy[4] - obs_xy[3]))
+            events.append(
+                {
+                    "case": cid,
+                    "study": cm["study"],
+                    "panel": cm["panel"],
+                    "subtype": cm.get("subtype", ""),
+                    "v0_mps": round(v0, 2),
+                    "e2e_p_stop": round(p_stop, 4),
+                    "e2e_p_stop_rgb_only": round(p_stop_rgb, 4),
+                    "e2e_decel_mps2": round(decel, 3),
+                    "scarab_last_step_m": round(sc_last, 2),
+                    "scarab_end_x_m": round(float(sc_xy[4, 0]), 2),
+                    "e2e_end_x_m": round(float(plan_xy[4, 0]), 2),
+                    "steer_div_5s_m": round(steer_div_m, 2),
+                    "lon_div_5s_m": round(lon_div_m, 2),
+                    "brake_disagree": brake_disagree,
+                    "rgb_vs_scarab_disagree": rgb_vs_sc_disagree,
+                    "bev_available": cid in bev_map,
+                    "bev_alert_kinds": bev.get("bev_kinds", []),
+                    "bev_alert_count": bev["bev_alert_count"] if cid in bev_map else None,
+                    "bev_min_ttc_s": bev["bev_min_ttc_s"],
+                    "divergence_score": round(float(score), 3),
+                    "posthoc_obs_stopped": bool(obs_last <= 1.0),
+                    "posthoc_gt_stop_miss_scarab": bool(obs_last <= 1.0 and sc_last > 2.5),
+                }
+            )
 
-      # Priority score for mining into DAgger / human shadow review queue.
-      score = (
-        (2.0 if brake_disagree else 0.0)
-        + (1.0 if rgb_vs_sc_disagree else 0.0)
-        + min(steer_div_m / 3.0, 2.0)
-        + min(lon_div_m / 18.0, 1.5)
-        + min(bev['bev_alert_count'] * 0.6, 1.8)
-        + (1.2 if (bev['bev_min_ttc_s'] is not None and bev['bev_min_ttc_s'] <= 3.0) else 0.0)
-      )
-      events.append({
-        'case': cid,
-        'study': cm['study'],
-        'panel': cm['panel'],
-        'subtype': cm.get('subtype', ''),
-        'v0_mps': round(v0, 2),
-        'e2e_p_stop': round(p_stop, 4),
-        'e2e_p_stop_rgb_only': round(p_stop_rgb, 4),
-        'e2e_decel_mps2': round(decel, 3),
-        'scarab_last_step_m': round(sc_last, 2),
-        'scarab_end_x_m': round(float(sc_xy[4, 0]), 2),
-        'e2e_end_x_m': round(float(plan_xy[4, 0]), 2),
-        'steer_div_5s_m': round(steer_div_m, 2),
-        'lon_div_5s_m': round(lon_div_m, 2),
-        'brake_disagree': brake_disagree,
-        'rgb_vs_scarab_disagree': rgb_vs_sc_disagree,
-        'bev_alert_count': bev['bev_alert_count'],
-        'bev_min_ttc_s': bev['bev_min_ttc_s'],
-        'divergence_score': round(float(score), 3),
-        'posthoc_obs_stopped': bool(obs_last <= 1.0),
-        'posthoc_gt_stop_miss_scarab': bool(obs_last <= 1.0 and sc_last > 2.5),
-      })
-
-  with args.out.open('w') as fh:
-    for ev in events:
-      fh.write(json.dumps(ev) + '\n')
-  print(f'Wrote {len(events)} passive shadow events to {args.out}', flush=True)
+    with args.out.open("w") as fh:
+        for ev in events:
+            fh.write(json.dumps(ev, allow_nan=False) + "\n")
+    print(f"Wrote {len(events)} passive shadow events to {args.out}", flush=True)
 
 
-if __name__ == '__main__':
-  main()
+if __name__ == "__main__":
+    main()

@@ -15,6 +15,7 @@ import numpy as np
 
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 
+from .route import RoadTracks, lead_accel
 from .camera_rig import detect_signal_color_from_rgb
 from .scenarios import DESIRE_TURN_LEFT, DESIRE_TURN_RIGHT
 
@@ -136,8 +137,10 @@ class OracleExpertPolicy(BaseClosedLoopPolicy):
 
   name = 'oracle'
 
-  def __init__(self):
+  def __init__(self, *, route_relative=False):
     super().__init__()
+    self.route_relative = route_relative
+    self.road = RoadTracks()
     self._stopped_ticks = 0
     self._cleared_stop = False
 
@@ -145,6 +148,7 @@ class OracleExpertPolicy(BaseClosedLoopPolicy):
     super().reset(spec)
     self._stopped_ticks = 0
     self._cleared_stop = False
+    self.road = RoadTracks()
 
   def step(self, obs: dict[str, Any]) -> PolicyAction:
     v = obs['speed']
@@ -174,10 +178,13 @@ class OracleExpertPolicy(BaseClosedLoopPolicy):
     if must_stop and stop_dist is not None:
       accel = min(accel, _stop_profile_accel(stop_dist, v))
 
-    bev_a, bev_info = _bev_corridor_target_accel(obs['bev_tracks'], v)
+    if self.route_relative:
+      bev_a, bev_info = lead_accel(*self.road.step(obs))
+    else:
+      bev_a, bev_info = _bev_corridor_target_accel(obs['bev_tracks'], v)
     if bev_a is not None and bev_a < accel:
       accel = bev_a
-      reason = f"bev_{bev_info['kind']}"
+      reason = f'bev_{bev_info["kind"]}'
 
     steer = self._slew_steer(_curvature_to_steer_norm(curv))
     return PolicyAction(steer, _accel_to_throttle_brake(accel, v), curv, accel, accel < -1.0, {'reason': reason})
@@ -308,7 +315,7 @@ class HybridAutopilotPolicy(OpenpilotStockPolicy):
     bev_a, bev_info = _bev_corridor_target_accel(obs['bev_tracks'], v)
     if bev_a is not None and bev_a < accel:
       accel = bev_a
-      reason = f"bev_{bev_info['kind']}"
+      reason = f'bev_{bev_info["kind"]}'
 
     # Keep comfortable speed floor on open straight roads when clear.
     if reason in ('scarab', 'lane_stab') and accel < 0.0 and v < obs['target_speed_mps'] - 1.5 and sc_accel > -1.0:

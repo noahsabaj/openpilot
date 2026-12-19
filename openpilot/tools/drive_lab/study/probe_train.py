@@ -444,7 +444,6 @@ def main():
   y_decel_all = tr_z['opt_decel'].astype(np.float64)
   scarab_all = tr_z['scarab_xy'].astype(np.float64)
   obs_all = tr_z['obs_xy'].astype(np.float64)
-  v0_all = tr_z['obs_v0'].astype(np.float64)
 
   tr_views = build_feature_views(tr_z)
   te_views = build_feature_views(te_z)
@@ -454,8 +453,9 @@ def main():
   te_scarab = te_z['scarab_xy'].astype(np.float64)
   te_obs = te_z['obs_xy'].astype(np.float64)
   te_obs_last = np.linalg.norm(te_obs[:, 4] - te_obs[:, 3], axis=1)
-  te_obs_v0 = np.linalg.norm(te_obs[:, 0], axis=1)
-  te_obs_slow = (te_obs_v0 - te_obs_last) >= 2.0
+  # Retrospective slowdown label only. This is not an input to the estimator.
+  observed_first_second = np.linalg.norm(te_obs[:, 0], axis=1)
+  te_obs_slow = (observed_first_second - te_obs_last) >= 2.0
 
   idx_e_all = np.array([i for i, c in enumerate(te_cases) if c['study'] == 'E'])
   idx_e_mov = np.array([i for i in idx_e_all if np.linalg.norm(te_scarab[i, 0]) >= 2.0])

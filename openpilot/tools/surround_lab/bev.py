@@ -73,6 +73,9 @@ class EgoTrack:
   misses: int
   confirmed: bool
   roles: tuple[View, ...]
+  sigma_m: float | None = None
+  age_s: float = 0.
+  visibility: str = 'observed'
 
 
 def _distort_norm(camera, u, v):
