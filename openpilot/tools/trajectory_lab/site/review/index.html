@@ -99,6 +99,7 @@
     </div>
     <div id="matrix"></div>
     <div class="key"><span class="both">Both passed</span><span class="win">Only seven passed</span><span class="loss">Only comparison passed</span><span class="neither">Neither passed</span></div>
+    <div id="focusCases" class="focusCases"></div>
     <div class="cols scenario">
       <article>
         <div class="panelTitle"><h3 id="family"></h3><select id="case" aria-label="Select scenario"></select></div>
@@ -106,18 +107,28 @@
         <div id="outcomes"></div>
         <div class="panelTitle graphLabel"><h4>Speed in m/s</h4><span>Simulated time</span></div>
         <svg id="trace" viewBox="0 0 520 176" role="img" aria-label="Speed curves for the selected scenario"></svg>
+        <div class="readings"><label for="inspectTime">Inspect time</label><input id="inspectTime" type="range" aria-label="Inspect simulation time" min="0" max="1" value="0" step="4"><output id="inspectValue" for="inspectTime"></output></div>
+        <div id="timeDetails"></div>
         <div class="legend"><span><i></i>Seven cameras</span><span><i></i><b id="compName"></b></span></div>
       </article>
       <article id="clipPanel">
-        <div class="panelTitle"><h3>Recorded trials</h3><select id="clip" aria-label="Simulation replay"></select></div>
-        <video id="film" controls muted playsinline preload="metadata"></video><p id="filmText" class="note"></p>
+        <div class="panelTitle"><h3>Simulation video</h3><select id="clip" aria-label="Simulation replay"></select></div>
+        <video id="film" controls muted playsinline preload="auto"></video><p id="filmText" class="note"></p><p id="trackMoment" class="mono" hidden></p>
       </article>
     </div>
     <p id="simTiming" class="note"></p>
+    <p id="failureNote" class="callout" hidden></p>
+    <div id="followLinks" class="links"></div>
     <div class="scroll"><table><caption>Same policy, different object inputs</caption><thead><tr><th>Input</th><th>Passed</th><th>Progress</th><th>Collision</th><th>Red</th><th>Missed stop</th><th>Off route</th><th>Timeout</th></tr></thead><tbody id="totals"></tbody></table></div>
+    <details id="conditionStudy" hidden><summary>What happened when lighting and weather varied independently?</summary>
+      <p>The original suite coupled rain with left turns. In this separate exploratory check, 12 fresh turns and 12 fresh crossings were each repeated under all six combinations of brightness and weather. The checkpoint stayed fixed.</p>
+      <div class="scroll"><table><caption>Passes per 12 matched scenes</caption><thead><tr><th>Scenario</th><th>Exposure</th><th>Clear</th><th>Haze</th><th>Rain</th></tr></thead><tbody id="sensitivity"></tbody></table></div>
+      <p id="brightness"></p>
+      <p>These 144 runs do not enter the main score. The weather settings change the camera image only. They do not simulate real tire grip or a specific sensor’s automatic exposure system.</p>
+    </details>
     <details><summary>How we compared the runs</summary>
       <p>Every run receives the same route, odometry interface, stop locations, required stops and speed target. The reference supplies noisy simulator object positions. In the camera runs a detector and motion filter replace those positions. The simulator still supplies labels for scoring. The one-view and three-view variants mask the other camera tiles before detection.</p>
-      <p>The model has to arrive without a collision, route departure, red-light crossing or missed stop. The new suite checks the front bumper at intersections and requires half a second below 0.6 m/s at stop signs. Weather and lighting affect the rendered images. Road grip stays constant. These trials measure generalization within the simulated families.</p>
+      <p>The speed plot lists the nearest confirmed object ahead within 1.8 m of the route center. A pedestrian outside this corridor can already have a track. The model has to arrive without a collision, route departure, red-light crossing or missed stop. The new suite checks the front bumper at intersections and requires half a second below 0.6 m/s at stop signs. Weather and lighting affect the rendered images. Road grip stays constant. These trials measure generalization within the simulated families.</p>
       <p id="oldCases"></p>
       <p>The interval resamples complete matched cases within each scenario family 10,000 times. Seven cameras versus simulator tracks is the primary comparison. Other camera layouts are exploratory.</p>
     </details>
@@ -151,7 +162,7 @@
       <p>The simulator learns separate control outputs. Forecast errors and completion rates answer different questions.</p>
     </details>
     <div id="files" class="files"></div>
-    <p class="note">The original benchmark cases remain development checks. This page reports offline research and cannot establish road safety. Recorded street imagery and derived measurements are from <a href="https://www.argoverse.org/about.html">Argoverse 2</a>, © Argo AI, LLC. The images were resized and the replay adds detections and tracks.</p>
+    <p class="note">The original 25 simulator cases remain development checks. This page reports offline research and cannot establish road safety. Recorded street imagery and derived measurements are from <a href="https://www.argoverse.org/about.html">Argoverse 2</a>, © Argo AI, LLC. The images were resized and the replay adds detections and tracks.</p>
   </section>
 </main>
 <footer class="shell"><a href="../../index.html">← Drive Lab</a><span>Local results · No vehicle connection</span><a href="#replay">Back to top ↑</a></footer>

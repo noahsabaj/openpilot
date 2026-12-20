@@ -191,3 +191,19 @@ For a long local replay, replace the single test runner command with the followi
 The four-arm study uses the original renderer and three detector threads. A development-only experiment with scheduled camera buffers is available through `"$SP" -m experiments.verify_render 4 5 0 --ticks 145`. This optional timing experiment does not change the registered evaluation. The detector microbenchmark reads previously captured development mosaics when present.
 
 The end-to-end release checks are `"$PY" -m web.check_viewer`, `"$PY" -m experiments.audit_release` and `"$PY" -m experiments.summary` after all of the study reports and trial media are in place. The summary is written to the local viewer's README.
+
+## Repeatability and image conditions
+
+The original study used a fixed factor schedule that coupled rain with left turns. The [separate protocol](CONDITIONS.md) crosses three image effects with two exposure settings on 24 new, direction-balanced templates. It draws no cases from the primary holdout. The instrumented crossing and repeat checks are retrospective examples. None contribute to training, selection or the original score.
+
+```sh
+source experiments/environment.sh
+"$SP" -m experiments.rechecks
+"$SP" -m experiments.conditions register
+"$SP" -m experiments.conditions sweep
+"$SP" -m experiments.conditions score
+```
+
+Registration uses a fresh seed and refuses to replace the current protocol. To reproduce the recorded follow-up, place its original local `protocol.json` under `experiments/run/conditions` instead of registering again. The independent sweep restores each camera group from a new environment and loads the locked checkpoint. The motion and light conditions, full trial traces and videos remain local.
+
+The completed site includes a timeline of model acceleration and speed, a case-level comparison for each registered input, and examples from all seven families. A separate diagnostic replay shows the pedestrian crossing. During a run, `python -m web.review --primary-only` can display a completed primary study once both original highway cases have been verified. Use the standard publication commands after the remaining reports finish.

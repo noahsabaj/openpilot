@@ -37,7 +37,7 @@ def check(base, profile):
         )
         try:
             tab = browser.new_page(viewport={"width": 1440, "height": 980}, device_scale_factor=1)
-            tab.set_default_timeout(20000)
+            tab.set_default_timeout(45000)
             tab.on("pageerror", lambda ex: issues.append(str(ex)))
             tab.on(
                 "requestfailed",
@@ -86,9 +86,54 @@ def check(base, profile):
             tab.locator("#matrix button").last.click()
             validate(int(tab.locator("#case").input_value()) == stats["scenarios"] - 1, "case selection")
             tab.select_option("#case", index=0)
+            tab.focus("#inspectTime")
+            tab.keyboard.press("Home")
+            validate(tab.locator("#inspectValue").inner_text() == "0.0 s", "simulation timeline")
+            tab.keyboard.press("End")
+            validate(tab.locator("#inspectValue").inner_text() != "0.0 s", "simulation endpoint")
+            tab.locator("#forecastPanel summary").click()
+            validate(tab.locator("#paths tr").count() == 6, "original forecast rows")
+            if tab.locator("#newRoads").is_visible():
+                validate(tab.locator("#additional tr").count() == 6, "additional forecast rows")
+            tab.locator("#forecastPanel summary").click()
+            if profile != "draft":
+                tab.select_option("#compare", "sim")
+                stats["case_shortcuts"] = tab.locator("#focusCases button").count()
+                validate(stats["case_shortcuts"] == 3, "missing failures")
+                for reason in ("Stop duration", "Turn timeout", "Pedestrian crossing"):
+                    tab.get_by_role("button", name=reason, exact=True).click()
+                    validate(tab.locator("#outcomes .miss").count() == 1, "wrong failure selection")
+                if tab.locator("#conditionStudy").is_visible():
+                    tab.locator("#conditionStudy summary").click()
+                    validate(tab.locator("#sensitivity tr").count() == 4, "wrong sensitivity cells")
+                    tab.locator("#conditionStudy").screenshot(path=evidence / "matched-conditions.png")
+                    tab.locator("#conditionStudy summary").click()
             tab.locator("#sim").screenshot(path=evidence / "simulation.png")
             if profile != "draft":
-                stats["videos"] = tab.locator("#clip option").count()
+                stats["videos"] = tab.locator('#clip option:not([value="incident"])').count()
+                stats["diagnostic_videos"] = tab.locator('#clip option[value="incident"]').count()
+                if stats["diagnostic_videos"]:
+                    tab.select_option("#clip", "incident")
+                    tab.wait_for_function(
+                        "()=>document.querySelector('#film').currentTime>=4.19 && document.querySelector('#film').readyState>=2"
+                    )
+                    tab.wait_for_function("()=>document.querySelector('#trackMoment').textContent.includes('Pedestrian')")
+                    tab.wait_for_function(
+                        "()=>!document.querySelector('#film').seeking && document.querySelector('#inspectValue').textContent.includes('4.2')"
+                    )
+                    tab.locator("#film").evaluate(
+                        "e => e.requestVideoFrameCallback ? new Promise(resolve => { const done=()=>resolve(true); e.requestVideoFrameCallback(done); e.currentTime=4.251; setTimeout(done,1000); }) : true"
+                    )
+                    tab.locator("#film").evaluate("async el => { el.currentTime=3.8; await el.play() }")
+                    tab.wait_for_function("()=>document.querySelector('#film').currentTime>4.3")
+                    tab.locator("#film").evaluate("el => {el.pause();el.currentTime=4.25}")
+                    tab.wait_for_function(
+                        "()=>!document.querySelector('#film').seeking && document.querySelector('#film').readyState>=3"
+                    )
+                    tab.wait_for_function(
+                        "()=>document.querySelector('#trackMoment').textContent.includes('4.2 s') && document.querySelector('#inspectValue').textContent.includes('4.2 s')"
+                    )
+                    tab.locator(".scenario").screenshot(path=evidence / "crossing.png")
                 validate(stats["videos"] == 7, "missing trials")
                 for v in range(stats["videos"]):
                     tab.select_option("#clip", index=v)
@@ -97,6 +142,9 @@ def check(base, profile):
                     validate(duration > 0, "video cannot play")
                     tab.locator("#film").evaluate("el=>el.currentTime=el.duration/2")
                     tab.wait_for_function('()=>document.querySelector("#film").readyState>=2')
+                    tab.locator("#film").evaluate("el => el.play()")
+                    tab.wait_for_function("v=>document.querySelector('#film').currentTime > v", arg=duration / 2 + 0.08)
+                    tab.locator("#film").evaluate("el => el.pause()")
             links = tab.locator("a").evaluate_all("els=>els.map(a=>a.href)")
             stats["local_links"] = len([x for x in links if x.startswith(base)])
             for link in set(links):

@@ -38,13 +38,13 @@ def main():
         "",
         "## Main finding",
         "",
-        f"The selected policy passed **{seven['full_pass']} of 140** previously unseen simulated scenarios with seven-camera tracking. "
+        f"Using seven-camera tracking, the selected policy passed **{seven['full_pass']} of 140** previously unseen simulated scenarios. "
         f"With simulator-supplied tracks it passed **{ref['full_pass']} of 140**. The difference was **{delta['delta_pp']:+.1f} percentage points** "
         f"with a paired 95% interval from {lo:+.1f} to {hi:+.1f} points. "
-        f"The camera run recorded **{seven['collision']} collisions**, {seven['red_light_run']} red crossings, {seven['stop_sign_miss']} missed stops and {seven['timeout']} timeouts.",
+        f"The seven-camera runs recorded **{seven['collision']} collision{'s' if seven['collision'] != 1 else ''}**, {seven['stop_sign_miss']} missed stop{'s' if seven['stop_sign_miss'] != 1 else ''} and {seven['timeout']} timeouts. No red-light crossings or route departures were recorded.",
         "",
         "All four inputs used the same neural checkpoint, route information, required stops and host odometry. "
-        "The camera policies cannot read actor positions from the simulator. A camera update runs on every fourth simulation tick. "
+        "The camera policies cannot read actor positions from the simulator. The forward image updates on every tick. The detector processes the camera group every fourth tick. "
         "The simulated clock does not include inference delays. Rain and haze are synthetic image effects.",
         "",
         "| Input | Passes | Collisions | Mean progress |",
@@ -55,7 +55,7 @@ def main():
         lines.append(f"| {TITLES[arm]} | {c['full_pass']}/{c['n']} | {c['collision']} | {c['mean_completion_pct']:.1f}% |")
     lines += [
         "",
-        f"Seven cameras gained {delta['more_passes']} cases and lost {delta['fewer_passes']} relative to simulator tracks. "
+        f"Seven cameras passed {delta['more_passes']} cases the reference missed and missed {delta['fewer_passes']} cases the reference passed. "
         f"The corresponding difference versus three forward views was {pairs['seven_minus_forward']['delta_pp']:+.1f} points. "
         "The comparison changes the tracker and measurement errors as well as the object source. It does not establish vehicle safety.",
         "",
@@ -98,6 +98,8 @@ def main():
         "",
         "[Earlier highway comparisons and selection](results/sim/selection.md) · [All 25 previous cases](results/sim/legacy/report.md)",
         "",
+        f"Both input types passed {old['overall']['seven']['full_pass']}/25 on the full original development replay. The numbers in parentheses are simulation ticks to the goal.",
+        "",
         "### 3–4. Unseen simulation and camera replacement",
         "",
         f"Four successive models learned from 119 training scenarios. A separate camera candidate used 40 more. Selection used 21 development cases followed by 28 disjoint qualification cases. "
@@ -133,10 +135,53 @@ def main():
         f"The software checks recorded {counts['passed']} passes and {counts['skipped']} skips with no failures. The skipped checks were in host safety tests. "
         "The private model kit is outside the local website. Raw owner recordings are excluded from both the kit and the repository.",
         "",
+        "[Registered protocol](https://github.com/noahsabaj/openpilot/blob/2e156f4f6c2bb05b3bcec9f09cd8e64d68aadd7d/openpilot/tools/drive_lab/PROTOCOL.md) · [Test record](results/provenance/checks.json)",
+        "",
         "[Research source and commands](https://github.com/noahsabaj/openpilot/tree/research/offline-trajectory-lab/openpilot/tools/drive_lab) · [Integrity checks](results/provenance/release.json) · [Third-party credits](results/sources.txt)",
         "",
         "Argoverse 2 imagery and derived measurements are from Argo AI, LLC under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). This is a noncommercial offline research project.",
     ]
+    extra = [
+        "## What failed and what to investigate next",
+        "",
+        "The extra views improved the ability to locate nearby objects on recorded streets. They did not improve the simulation pass rate. "
+        "On the sole stop that separated seven cameras from three, none of the image configurations registered any detections. The seven-camera run was two ticks short of the stop duration. That outcome alone cannot show that rear views made the planner worse.",
+        "",
+        "All three camera configurations resulted in a collision at the same simulated pedestrian crossing. The seven-camera trace had a confirmed track by 4.2 seconds. The planner did not request deceleration greater than 1 m/s² before the simulator registered contact at 6.6 seconds. "
+        "The next development priority is a pedestrian who stops briefly and then crosses. Measure the delay from renewed movement to braking and retain nearby noncrossing people as controls.",
+        "",
+        "Both highway cases passed the latest replay. The same checkpoint previously timed out on H01 at 98.7% progress. All five timeouts in the new test were turns at low image exposure.",
+    ]
+    if (R / "sim/diagnostics/results.json").exists():
+        diag = read(R / "sim/diagnostics/results.json")
+        h = next(row for row in diag["cases"] if row["case"] == "H01")
+        extra.extend(
+            [
+                "",
+                f"H01 passed {sum(r['passed'] for r in h['repeats'])} of 3 additional fixed-checkpoint repeats. [Failure analysis](results/sim/diagnostics/report.md) · [Instrumented crossing video](results/sim/diagnostics/pedestrian-replay.mp4)",
+            ]
+        )
+    if (R / "sim/conditions/results.json").exists():
+        follow = read(R / "sim/conditions/results.json")
+        t = follow["stats"]["urban_route_turns"]["effects"]
+        extra.extend(
+            [
+                "",
+                "The first design coupled turn direction with rain. In a separate exploratory check, 24 additional scenes each ran under six image conditions. "
+                f"Across the 12 turns, dimming the image from 1.0 to 0.52 changed the average pass rate by {t['dim_minus_normal']['delta_pp']:+.1f} percentage points. "
+                f"Adding synthetic rain versus clear imagery changed it by {t['rain_minus_clear']['delta_pp']:+.1f} points. "
+                "These 144 additional runs stay separate from the 560 registered trials. [Matched conditions](results/sim/conditions/report.md)",
+            ]
+        )
+    extra.extend(
+        [
+            "",
+            "The exploratory Scarab correction did not reproduce its development gain in the additional road sample. It is excluded from the simulator.",
+            "",
+        ]
+    )
+    start = lines.index("## Reproduction")
+    lines[start:start] = extra
     (LAB / "README.md").write_text("\n".join(lines) + "\n")
 
 

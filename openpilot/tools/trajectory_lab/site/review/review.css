@@ -196,3 +196,22 @@ footer{font-size:14px;border-top:1px solid var(--line);padding:23px 0 37px;margi
 @media(max-width:760px){.inspect{flex-wrap:wrap;gap:8px}.inspect output{width:100%}.mapTitle .mono{font-size:11px}}
 
 #forecastPanel{margin-bottom:25px}#forecastPanel caption{font-size:16px}#forecastPanel table{font-size:14px}#forecastPanel td:not(:first-child){font-family:var(--mono);font-size:13px}
+
+.focusCases,.readings{display:flex;align-items:center;gap:11px;flex-wrap:wrap;font-size:13px;color:var(--muted)}
+.focusCases{margin-top:23px}
+.focusCases button,.links button{color:var(--text);font-size:13px;min-height:32px;padding:6px 10px}
+.focusCases button[aria-pressed=true]{color:var(--mint);border-color:var(--mint)}
+.readings{gap:14px;margin-top:9px}
+.readings input{flex:1;min-width:100px;cursor:pointer}
+#inspectValue{font:13px var(--mono);min-width:52px;text-align:right}
+#timeDetails{display:grid;gap:4px;font-size:12px;color:var(--text);min-height:42px;margin:8px 0 14px;font-variant-numeric:tabular-nums}
+#timeDetails p{display:flex;gap:12px;justify-content:space-between}
+#timeDetails b{color:var(--mint);font-weight:500;white-space:nowrap}
+#timeDetails p+ p b{color:var(--gold)}
+#timeDetails span{color:var(--muted);text-align:right}
+#trace{cursor:crosshair;touch-action:pan-y}
+#followLinks:empty,.focusCases:empty{display:none}
+#conditionStudy table{max-width:765px}
+@media(max-width:590px){.focusCases{gap:7px}.focusCases button{font-size:12px;padding:5px 8px}#timeDetails p{font-size:11px}#timeDetails{min-height:62px}#trace{min-height:105px}.readings{gap:7px}.readings label{font-size:12px}}
+
+#trackMoment{padding:10px 12px;border-left:2px solid var(--mint);background:#0e181b;font-size:12px;margin-top:11px;line-height:1.55}

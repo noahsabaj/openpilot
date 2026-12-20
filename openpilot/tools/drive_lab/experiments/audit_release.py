@@ -10,7 +10,7 @@ import cv2
 
 from e2e_planner.causal import checksum
 
-from .aggregate import aggregate, read, require
+from .aggregate import aggregate, check_episode, read, require
 
 ROOT = Path("experiments/run")
 SITE = Path("../../outputs/Drive-Lab")
@@ -123,7 +123,51 @@ def validate_release():
     require(extra["seal"]["n"] + len(extra["exclusions"]) == extra["total"] == 38, "incomplete extra cases")
     web = read(ROOT / "viewer/qa-final.json")
     require(not web["issues"] and web["scenarios"] == 140 and web["videos"] == 7, "browser QA not complete")
+    supplemental = {}
+    continuity = ROOT / "prior-trials.json"
+    if continuity.exists():
+        retained = read(continuity)
+        for name, sha in retained.items():
+            require(
+                Path(name).name == name and checksum(ROOT / "holdout/episodes" / name) == sha, "earlier trial changed after restart"
+            )
+        supplemental["prior_results_reverified"] = len(retained)
+    if (RESULTS / "sim/diagnostics/results.json").exists():
+        diag = read(RESULTS / "sim/diagnostics/results.json")
+        movie = RESULTS / "sim/diagnostics/pedestrian-replay.mp4"
+        require(checksum(movie) == diag["movie_sha256"] and web["diagnostic_videos"] == 1, "diagnostic media changed")
+        require(len(diag["cases"]) == 4 and all(len(r["repeats"]) == 3 for r in diag["cases"]), "incomplete repeats")
+        supplemental["repeats"] = 12
+        supplemental["diagnostic_video"] = verify_video(movie, len(read(movie.with_suffix(".json"))["rows"]))
+    if (RESULTS / "sim/conditions/results.json").exists():
+        root = ROOT / "conditions"
+        script = root / "protocol.json"
+        exp = read(script)
+        results = read(RESULTS / "sim/conditions/results.json")
+        require(
+            results["registration"] == checksum(script) == checksum(RESULTS / "sim/conditions/protocol.json"),
+            "weather protocol changed",
+        )
+        require(
+            exp["parent"] == checksum(ROOT / "holdout/design.json") and exp["weights_sha256"] == expected,
+            "different model or parent",
+        )
+        require(exp["implementation"] == checksum(Path("experiments/conditions.py")), "weather evaluation code changed")
+        seeds = set()
+        parent = {s["seed"] for s in read(ROOT / "holdout/design.json")["scenes"]}
+        for block in exp["blocks"]:
+            values = block["variants"]
+            require(len(values) == 6 and len({(s["weather"], s["exposure"]) for s in values}) == 6, "missing conditions")
+            require(len({s["seed"] for s in values}) == 1, "not a repeated scene")
+            seeds.add(values[0]["seed"])
+            for s in values:
+                episode = read(root / "episodes" / (s["scenario_id"] + "_seven.json"))
+                check_episode(episode, s, "seven", results["registration"], root)
+        require(len(seeds) == 24 and min(seeds) >= 20000 and not seeds & parent and results["episodes"] == 144, "not independent")
+        supplemental["matched_conditions"] = results["episodes"]
+        supplemental["extra_seeds"] = len(seeds)
     payload = dict(
+        supplemental=supplemental,
         through_commit=subprocess.check_output(["git", "-C", "openpilot", "rev-parse", "HEAD"], text=True).strip(),
         cohorts=study,
         episodes=counts,

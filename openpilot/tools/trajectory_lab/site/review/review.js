@@ -215,7 +215,7 @@ function initDepth(){
 const reasons={collision:'Collision',red_light_run:'Red crossing',stop_sign_miss:'Missed stop',off_road:'Off route',timeout:'Timeout'};
 const outcome=r=>r.full_pass?'Passed':Object.keys(reasons).filter(k=>r[k]).map(k=>reasons[k]).join(', ');
 const primary=data.rows.seven;
-let activeCase=0;
+let activeCase=0,inspectPair=[],inspectLimit=20;
 function svg(tag,attrs,text){
   const el=document.createElementNS('http://www.w3.org/2000/svg',tag);
   for(const [k,v] of Object.entries(attrs))el.setAttribute(k,String(v));
@@ -238,6 +238,27 @@ function speedPlot(id,arm){
     svg('polyline',{points,fill:'none',stroke:color,'stroke-width':2.6,'stroke-linejoin':'round'});
     svg('circle',{cx:x(series.at(-1)[0]),cy:y(series.at(-1)[1]),r:3.6,fill:color});
   }
+
+  inspectPair=[a,b];inspectLimit=limit;
+  $('inspectTime').max=String(limit);
+  $('inspectTime').value=String(Math.max(0,Math.min(a.at(-1)[0],b.at(-1)[0])-8));
+  svg('line',{id:'cursor',y1:12,y2:146,stroke:'#bbd4d9','stroke-width':1.2,'stroke-dasharray':'4 4'});
+  inspectSpeed();
+}
+function inspectSpeed(){
+  const tick=Number($('inspectTime').value);
+  const pos=39+465*tick/inspectLimit;
+  $('cursor').setAttribute('x1',pos);$('cursor').setAttribute('x2',pos);
+  put('inspectValue',fmt(tick/20)+' s');
+  $('timeDetails').replaceChildren();
+  inspectPair.forEach((series,j)=>{
+    const s=series[Math.round(tick/4)];
+    const item=node('p',$('timeDetails'));
+    node('b',item,j===0?'Seven cameras':data.arms[$('compare').value]);
+    if(!s){node('span',item,'Run ended');return;}
+    const lead=s[4]==null?'No in-lane lead':'In-lane lead '+fmt(s[4])+' m';
+    node('span',item,fmt(s[1])+' m/s  ·  '+fmt(s[2],2)+' m/s² requested  ·  '+lead);
+  });
 }
 function showCase(index) {
   activeCase=index;
@@ -250,8 +271,15 @@ function showCase(index) {
     const v=node('div',$('outcomes'));
     node('span',v,data.arms[r.arm]);node('b',v,outcome(r)+' · '+pct(r.route_completion_pct),r.full_pass?'':'miss');
   }
+  $('focusCases').querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(Number(b.dataset.index)===index)));
   $('matrix').querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(Number(b.dataset.index)===index)));
   put('compName',data.arms[arm]);speedPlot(one.scenario_id,arm);
+  if($('clip').options.length){
+    selectExample(one);
+    if(one.collision && $('clip').value==='incident'){
+      $('inspectTime').value=String(Math.round($('film').currentTime*5)*4);inspectSpeed();
+    }
+  }
 }
 function comparisonView(){
   const arm=$('compare').value,other=data.rows[arm],diff=data.pairs['seven_minus_'+arm];
@@ -275,7 +303,44 @@ function comparisonView(){
   }
   showCase(activeCase);
 }
+function selectExample(row){
+  const pick=(row.collision&&data.rechecks)?'incident':String(data.media.findIndex(m=>m.family===row.family));
+  if(pick!=='-1' && $('clip').value!==pick){
+    $('clip').value=pick;showVideo();
+  }
+}
+let movieVersion=0;
 function showVideo() {
+  const film=$('film'),version=++movieVersion;
+  film.ontimeupdate=null;film.onloadedmetadata=null;film.onseeked=null;
+  $('trackMoment').hidden=true;
+  if($('clip').value==='incident'){
+    $('trackMoment').hidden=false;
+    const updateMoment=(time)=>{
+      const rows=data.incident;
+      const index=Math.min(rows.length-1,Math.max(0,Math.floor(time*5+.00001)));
+      const r=rows[index];
+      if(primary[activeCase].scenario_id==='test-5-014'){
+        $('inspectTime').value=String(index*4);inspectSpeed();
+      }
+      const person=r.tracks.find(t=>t.confirmed&&t.tag==='person');
+      const text=person?'Pedestrian '+fmt(Math.abs(person.along))+' m '+(person.along>=0?'ahead':'behind')+' · '+fmt(Math.abs(person.left))+' m to the '+(person.left>0?'left':'right')+' · '+person.status:'No confirmed pedestrian track';
+      put('trackMoment',fmt(r.t)+' s  ·  '+text);
+    };
+    film.onloadedmetadata=()=>{film.currentTime=4.25;};
+    film.src='../sim/diagnostics/pedestrian-replay.mp4';
+    if(film.requestVideoFrameCallback){
+      const drawMoment=(_,meta)=>{
+        if(version!==movieVersion)return;
+        updateMoment(meta.mediaTime);film.requestVideoFrameCallback(drawMoment);
+      };
+      film.requestVideoFrameCallback(drawMoment);
+    }else{
+      film.ontimeupdate=film.onseeked=()=>updateMoment(film.currentTime);
+    }
+    put('filmText','Instrumented rerun of test-5-014. The first confirmed pedestrian track appeared at 4.2 s. The model never requested braking beyond 1 m/s² before contact at 6.6 s. The graph shows the original trial.');
+    updateMoment(4.2);return;
+  }
   const record=data.media[Number($('clip').value)];
   if(!record)return;
   $('film').src='../../media/holdout/'+record.file;
@@ -297,16 +362,52 @@ function initSimulation(){
     for(const text of [title,v.full_pass+'/'+v.n,pct(v.mean_completion_pct),...Object.keys(reasons).map(k=>v[k])])node('td',row,text);
   }
   for(const [i,r] of primary.entries())option('case',i,r.scenario_id);
-  activeCase=Math.max(0,primary.findIndex((r,i)=>r.full_pass!==data.rows.sim[i].full_pass));
+  if(!data.draft){
+    node('span',$('focusCases'),'Inspect a miss');
+    for(const [key,name] of [['collision','Pedestrian crossing'],['stop_sign_miss','Stop duration'],['timeout','Turn timeout']]){
+      const i=primary.findIndex((r,n)=>r[key]&&data.rows.sim[n].full_pass);
+      if(i<0)continue;
+      const button=node('button',$('focusCases'),name);
+      button.dataset.index=String(i);button.onclick=()=>showCase(i);
+    }
+    $('failureNote').hidden=false;
+    put('failureNote','All three camera layouts recorded a collision on the same crossing. In the one stop that separated seven cameras from three, no camera layout detected an object. The seven-camera run held below the threshold for 0.4 s, two ticks short of the required half second. The seven-camera version passed all three diagnostic repeats.');
+  }
+  $('inspectTime').oninput=inspectSpeed;
+  $('trace').onclick=e=>{
+    const rect=$('trace').getBoundingClientRect();
+    const pos=((e.clientX-rect.left)*520/rect.width-39)/465;
+    $('inspectTime').value=String(4*Math.round(Math.min(1,Math.max(0,pos))*inspectLimit/4));inspectSpeed();
+  };
+  activeCase=primary.findIndex(r=>r.collision);
+  if(activeCase<0)activeCase=Math.max(0,primary.findIndex((r,i)=>r.full_pass!==data.rows.sim[i].full_pass));
   $('case').onchange=e=>showCase(Number(e.target.value));
   $('compare').onchange=comparisonView;
   comparisonView();
   put('simTiming','The network ran at 20 simulated ticks per second with camera detections at 5 Hz. Median episode timings were '+fmt(d.policy_median_of_medians_ms)+' ms for the policy and '+fmt(ms)+' ms for a camera update. Time spent rendering and waiting for inference does not advance the simulator clock.');
+  if(data.conditions){
+    $('conditionStudy').hidden=false;
+    for(const fam of ['urban_route_turns','pedestrian_crossing']){
+      for(const light of ['0.52','1.00']){
+        const row=node('tr',$('sensitivity'));
+        node('td',row,data.families[fam]);node('td',row,light+'×');
+        for(const w of ['clear','haze','rain'])node('td',row,data.conditions[fam].conditions[light+' '+w].full_pass+'/12');
+      }
+    }
+    const x=data.conditions.urban_route_turns.effects.dim_minus_normal;
+    put('brightness','On turns, the dim setting changed the pass rate by '+delta(x.delta_pp)+' percentage points on average. The paired 95% interval was '+x.paired_95pp.map(delta).join(' to ')+' points.');
+    node('a',$('followLinks'),'Lighting comparison ↗').href='../sim/conditions/report.md';
+  }
+  if(data.rechecks){
+    node('a',$('followLinks'),'Failure analysis ↗').href='../sim/diagnostics/report.md';
+    node('a',$('followLinks'),'Instrumented pedestrian replay ↗').href='../sim/diagnostics/pedestrian-replay.mp4';
+  }
   const earlier=data.legacy;
-  put('oldCases','On the original highway checks, '+earlier.seven.map((r,i)=>r.scenario_id+' scored “'+outcome(r)+'” with seven views and “'+outcome(earlier.sim[i])+'” with simulator tracks').join('. ')+'. These are previously inspected development cases.');
+  put('oldCases','On the original highway checks, '+earlier.seven.map((r,i)=>r.scenario_id+' scored “'+outcome(r)+'” with seven views and “'+outcome(earlier.sim[i])+'” with simulator tracks').join('. ')+'. These are previously inspected development cases. The same checkpoint had timed out at 98.7% on H01 in the earlier seven-camera screen.');
   if(data.media.length){
     for (const [i,m] of data.media.entries())option('clip',i,data.families[m.family]);
-    $('clip').onchange=showVideo;showVideo();
+    if(data.rechecks)option('clip','incident','Crossing · diagnostic rerun');
+    $('clip').onchange=showVideo;showVideo();selectExample(primary[activeCase]);
   }else{
     $('clipPanel').hidden=true;
     document.querySelector('.scenario').style.gridTemplateColumns='1fr';
@@ -350,9 +451,10 @@ function initReports(){
     ['Forecast comparison','provenance/forecast-audit.md'],['Speed coverage','provenance/residual.md'],['Fit details','provenance/residual.json'],
     ['Original receipts','provenance/receipts.json'],['Checkpoint hashes','provenance/snapshot.json'],['Highway comparison','provenance/highway-ablation.json']
   ];
+  if(!data.draft)refs.push(['Software checks','provenance/checks.json'],['Rendering checks','provenance/render-profile.json'],['Past-only camera observations','shadow/past-ring.json']);
   if(data.additional)refs.push(['New road recordings','provenance/additional-forecasts.md'],['Per-recording errors','provenance/additional-forecasts.json'],['Model inputs','provenance/motion.json']);
   for(const [label,path] of refs){
-    if(data.draft && path.startsWith('sim/'))continue;
+    if((data.draft && path.startsWith('sim/')) || (data.primaryOnly && path.startsWith('sim/legacy/')))continue;
     const a=node('a',$('files'),label);a.href='../'+path;node('span',a,path.split('.').at(-1).toUpperCase()+' ↗');
   }
 }

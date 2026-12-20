@@ -1,4 +1,4 @@
-"""Development-only replay of an unmodified checkpoint, with annotations added *after* each prediction."""
+"""Exploratory replay of an unmodified checkpoint. Annotations are added after each prediction."""
 
 from __future__ import annotations
 
@@ -24,11 +24,13 @@ from .screen import PER_FAMILY, SEED
 from .train import dump, load_policy
 
 
-def diagnostic(ckpt, case, folder):
+def diagnostic(ckpt, case, folder, *, spec=None):
     cv2.setNumThreads(1)
     torch.set_num_threads(1)
     locked = {s.scenario_id: s for s in sample_suite("dev", SEED, PER_FAMILY)}
-    sp = locked[case]
+    sp = locked[case] if spec is None else spec
+    if sp.scenario_id != case:
+        raise ValueError("scenario identity mismatch")
     random.seed(sp.seed)
     np.random.seed(sp.seed)
     torch.manual_seed(sp.seed)

@@ -53,7 +53,7 @@ def partial():
     )
 
 
-def publish(draft):
+def publish(draft, primary_only=False):
     REVIEW.mkdir(exist_ok=True, parents=True)
     if draft:
         folder, report = partial()
@@ -64,7 +64,22 @@ def publish(draft):
         report = aggregate(folder)
         if report["cases"] < 140 or report["split"] != "test" or report["episodes"] != 4 * report["cases"]:
             raise ValueError("test run not complete")
-        legacy = aggregate(EXPERIMENTS / "legacy")["rows"]
+        if primary_only:
+            folder_old = EXPERIMENTS / "legacy"
+            legacy = {a: [] for a in ("sim", "seven")}
+            stamp = checksum(folder_old / "design.json")
+            for spec in read(folder_old / "design.json")["scenes"]:
+                sid = spec["scenario_id"]
+                if sid not in ("H00", "H01"):
+                    continue
+                for a in legacy:
+                    row = read(folder_old / "episodes" / f"{sid}_{a}.json")
+                    check_episode(row, spec, a, stamp, folder_old)
+                    legacy[a].append(row)
+            if any(len(v) != 2 for v in legacy.values()):
+                raise ValueError("missing highway replays")
+        else:
+            legacy = aggregate(EXPERIMENTS / "legacy")["rows"]
         scores = read(EXPERIMENTS / "qualification/selection.json")
         if scores["sha256"] != report["checkpoint_sha256"]:
             raise ValueError("wrong selected checkpoint")
@@ -136,6 +151,7 @@ def publish(draft):
     dataset = dict(
         frusta=frusta,
         draft=draft,
+        primaryOnly=primary_only,
         checkpoint=report["checkpoint"],
         counts=[report["cases"], report["episodes"]],
         arms=TITLES,
@@ -154,6 +170,13 @@ def publish(draft):
         snapshot=roster,
         shadow={k: shadow[k] for k in ("total_events", "brake_disagree_n", "bev_alert_clips", "bev_available")},
         method=scores,
+        conditions=read(REPORTS / "sim/conditions/results.json")["stats"]
+        if (REPORTS / "sim/conditions/results.json").exists()
+        else None,
+        rechecks=(REPORTS / "sim/diagnostics/results.json").exists(),
+        incident=[dict(t=r["t"], tracks=r["tracks"]) for r in read(REPORTS / "sim/diagnostics/pedestrian-replay.json")["rows"]]
+        if (REPORTS / "sim/diagnostics/results.json").exists()
+        else [],
         forecasts=read(REPORTS / "provenance/forecast-audit.json")["scores"],
         residual=read(REPORTS / "provenance/residual.json")["regression"],
         additional=read(REPORTS / "provenance/additional-forecasts.json")
@@ -175,5 +198,12 @@ def publish(draft):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--draft", action="store_true", help="Render the two completed highway development cases for layout QA")
+    parser.add_argument(
+        "--primary-only",
+        action="store_true",
+        help="Publish the completed 140-scene benchmark and verified highway pair before the broader legacy replay concludes",
+    )
     opts = parser.parse_args()
-    publish(opts.draft)
+    if opts.draft and opts.primary_only:
+        parser.error("Choose a single publication mode")
+    publish(opts.draft, opts.primary_only)
