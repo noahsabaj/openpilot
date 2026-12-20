@@ -7,6 +7,7 @@ bash check.sh
 "$SP" -m unittest discover -s experiments/tests -p test_qualification.py -q
 "$PY" -m unittest discover -s experiments/tests -p test_motion.py -q
 "$PY" -m unittest discover -s experiments/tests -p test_support.py -q
+"$PY" -m unittest discover -s experiments/tests -p test_sweep.py -q
 PYTHONPATH="$PWD/opendbc-forester:$PWD" "$FP" -B -m unittest discover -s experiments/tests -p test_passive.py -q
 bash experiments/opendbc_checks.sh
 if [ "${1:-}" = '--records' ]; then

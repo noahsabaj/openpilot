@@ -179,3 +179,15 @@ Use `"$PY" -m experiments.selection_report` after checkpoint selection and `"$PY
 The optional private CAN audit defaults to `private/forester` and refuses to save private reports or individual traces under the local site. Local JSON and Markdown files are owner-only and write-once. For one or more already-recorded Sport segments, pass each as a positional argument to `forester.can_audit_cli` in the separate opendbc interpreter. All participating recordings must have consistent passive configuration and firmware evidence. Unsupported recordings are rejected without fallback.
 
 The synthetic trial runner can resume using the original folder and exact model hash. The optional `--case` and `--arm` flags run subsets of the already registered design. Final aggregation refuses missing, extra or altered trajectories. Timings and descriptive comparisons are specific to the tested Mac, renderer, simulated traffic and video sampling rates.
+
+## Running in batches
+
+For a long local replay, replace the single test runner command with the following command. It partitions the registered roster into disjoint groups. Each child handles all comparison arms of its assigned scenarios. It verifies completed traces before resuming, never changes a score, and requires the full roster for the final aggregate.
+
+```sh
+"$SP" -m experiments.sweep experiments/run/holdout "$model" --jobs 2 --batch-size 5 --record
+```
+
+The four-arm study uses the original renderer and three detector threads. A development-only experiment with scheduled camera buffers is available through `"$SP" -m experiments.verify_render 4 5 0 --ticks 145`. This optional timing experiment does not change the registered evaluation. The detector microbenchmark reads previously captured development mosaics when present.
+
+The end-to-end release checks are `"$PY" -m web.check_viewer`, `"$PY" -m experiments.audit_release` and `"$PY" -m experiments.summary` after all of the study reports and trial media are in place. The summary is written to the local viewer's README.
