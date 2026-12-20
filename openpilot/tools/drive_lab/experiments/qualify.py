@@ -39,7 +39,7 @@ def choose(base, adapted):
     return "adapted" if noninferior and better else "base"
 
 
-def qualify():
+def qualify(jobs=1):
     selected = select()
     models = {"base": STORE / selected["checkpoint"], "adapted": EXTRA / "camera_adapted.pt"}
     require(
@@ -50,8 +50,21 @@ def qualify():
         dst = ROOT / name
         if not (dst / "design.json").exists():
             register(dst, path, "dev", per_family=PER_GROUP, seed=seed, arms=["seven"])
+        registration = json.loads((dst / "design.json").read_text())
+        require(
+            registration["split"] == "dev"
+            and registration["seed"] == seed
+            and len(registration["scenes"]) == 7 * PER_GROUP
+            and registration["arms"] == ["seven"],
+            "different qualification cohort",
+        )
     for name, path in models.items():
-        run(ROOT / name, path)
+        if jobs == 1:
+            run(ROOT / name, path)
+        else:
+            from .sweep import execute
+
+            execute(ROOT / name, path, jobs=jobs, size=7, record=False)
     reports = {k: aggregate(ROOT / k) for k in models}
     metrics = {k: r["overall"]["seven"] for k, r in reports.items()}
     pair = comparison(reports["adapted"]["rows"]["seven"], reports["base"]["rows"]["seven"])
@@ -71,5 +84,5 @@ def qualify():
 
 if __name__ == "__main__":
     args = argparse.ArgumentParser(description=__doc__)
-    args.parse_args()
-    qualify()
+    args.add_argument("--jobs", type=int, choices=(1, 2), default=1)
+    qualify(args.parse_args().jobs)
