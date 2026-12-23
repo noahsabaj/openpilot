@@ -21,6 +21,15 @@ def validate(ok, reason):
         raise ValueError(reason)
 
 
+# The page tests an imported forecast itself. On the built-in forecasts it must agree with the stored Python result.
+OVERLAP_PARITY = """()=>{
+  const rows=STUDIES.E.cases.filter(r=>r.actors);
+  const tests=rows.flatMap(r=>Object.entries(r.forecasts).map(([n,p])=>
+    [r.case+' '+n, progress(p,r.observed)&&noOverlap(p,r.actors), r.diagnostics[n].clear_and_progress]));
+  return {cases:rows.length, checked:tests.length, wrong:tests.filter(([,a,b])=>a!==b).map(t=>t[0])};
+}"""
+
+
 def check(base, profile):
     evidence = EXPERIMENTS / "viewer"
     evidence.mkdir(exist_ok=True, parents=True)
@@ -170,6 +179,13 @@ def check(base, profile):
                     if href.startswith(base):
                         with urllib.request.urlopen(urllib.request.Request(href, method="HEAD"), timeout=6) as r:
                             validate(r.status == 200, "existing evidence link failed")
+                tab.locator('nav a[href="#surround"]').click()
+                tab.locator("#surround").wait_for()
+                tab.wait_for_function('()=>document.querySelector("#rigVideo").readyState>=2')
+                tab.screenshot(path=evidence / "surround.png")
+                overlap = tab.evaluate(OVERLAP_PARITY)
+                stats["overlap_checks"] = overlap["checked"]
+                validate(overlap["cases"] == 20 and not overlap["wrong"], f"viewer overlap test differs from the scorer: {overlap}")
                 for width in (1440, 848, 600, 390, 360):
                     tab.set_viewport_size({"width": width, "height": 900})
                     validate(

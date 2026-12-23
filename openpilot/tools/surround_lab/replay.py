@@ -7,13 +7,14 @@ camera service names, messages or vehicle commands. A missing stream leaves a ho
 from __future__ import annotations
 import argparse
 import json
-import subprocess
 import time
 from pathlib import Path
 import numpy as np
 import cv2
-from .rig import Alignment, Projector, View, directions, ground, load_rig, require
+from .lens import load_rig
+from .rig import Alignment, Projector, View, directions, ground, require
 from .transport import ReplayBus, Receiver, to_nv12, from_nv12
+from .video import video_writer
 
 WIDTH, HEIGHT = 3072, 1168
 NAMES = [View.FRONT_LEFT, View.LEFT, View.REAR_LEFT, View.FRONT_RIGHT, View.RIGHT, View.REAR_RIGHT]
@@ -39,46 +40,6 @@ def read_image(path, cam, original_size):
   im = cv2.imread(str(path), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
   require(im is not None and im.shape[1::-1] == tuple(original_size), 'bad source image size')
   return cv2.resize(im, (cam.width, cam.height), interpolation=cv2.INTER_AREA)
-
-
-def encode(path, fps, width, height):
-  return subprocess.Popen(
-    [
-      'ffmpeg',
-      '-y',
-      '-loglevel',
-      'error',
-      '-f',
-      'rawvideo',
-      '-pix_fmt',
-      'bgr24',
-      '-framerate',
-      str(fps),
-      '-s',
-      f'{width}x{height}',
-      '-i',
-      '-',
-      '-an',
-      '-map_metadata',
-      '-1',
-      '-c:v',
-      'libx264',
-      '-pix_fmt',
-      'yuv420p',
-      '-crf',
-      '17',
-      '-g',
-      '12',
-      '-threads',
-      '4',
-      '-preset',
-      'veryfast',
-      '-movflags',
-      '+faststart',
-      str(path),
-    ],
-    stdin=subprocess.PIPE,
-  )
 
 
 def replay(manifest, root, output, anchor=View.FRONT, start=0, count=220, fps=20, margin_ms=25.0, layout='atlas'):
@@ -122,7 +83,7 @@ def replay(manifest, root, output, anchor=View.FRONT, start=0, count=220, fps=20
     metadata['horizon_deg_by_role'][k.name] = round(360 * proj.valid[k][160].mean(), 3)
   channels = 0
   started = time.monotonic()
-  with encode(output / 'surround.mp4', fps, WIDTH, HEIGHT) as encoder:
+  with video_writer(output / 'surround.mp4', fps=fps, size=(WIDTH, HEIGHT), pix_fmt='bgr24', crf=17, gop=12, extra=('-threads', '4')) as encoder:
     for i, ref in enumerate(timeline):
       take = match.at(ref)
       decoded = {}
@@ -168,11 +129,9 @@ def replay(manifest, root, output, anchor=View.FRONT, start=0, count=220, fps=20
           rest = {k: v for k, v in decoded.items() if k != absent}
           _, partial = proj.render(rest)
           metadata.setdefault('single_stream_drop', {})[absent.name] = round(360 * float(partial[160].mean()), 3)
-      encoder.stdin.write(canvas.tobytes())
+      encoder.write(canvas.tobytes())
       if not (i + 1) % 40:
         print(i + 1, 'groups', channels, 'verified channel frames', flush=True)
-    encoder.stdin.close()
-    require(encoder.wait() == 0, 'video encode failed')
   metadata['verified_payloads'] = channels
   metadata['elapsed_seconds'] = round(time.monotonic() - started, 3)
   (output / 'alignment.json').write_text(json.dumps(metadata, indent=2) + '\n')

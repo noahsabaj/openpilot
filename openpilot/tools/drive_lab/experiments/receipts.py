@@ -1,5 +1,6 @@
 """Revalidate the historical data seals. Never update or create a receipt."""
 
+import argparse
 import json
 from pathlib import Path
 
@@ -16,6 +17,8 @@ def verify():
         lock = folder / "receipt.json"
         if prefix == "C":
             entries = compare.verify(task, source, lock)
+            if not compare.addendum_path(lock).is_file():
+                raise ValueError("missing record of the reference data")
         else:
             entries = challenge.verify(folder, source, lock)
         manifest = json.loads((task / "sealed/index.json").read_text())
@@ -34,4 +37,12 @@ def verify():
 
 
 if __name__ == "__main__":
-    print(json.dumps(verify(), indent=2))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, help="also save the summary for the evidence report")
+    opts = parser.parse_args()
+    text = json.dumps(verify(), indent=2) + "\n"
+    if opts.out:
+        spare = opts.out.with_name(opts.out.name + ".tmp")
+        spare.write_text(text)
+        spare.replace(opts.out)
+    print(text, end="")

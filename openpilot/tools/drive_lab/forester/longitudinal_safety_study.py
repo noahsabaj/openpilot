@@ -13,10 +13,9 @@ from pathlib import Path
 
 import numpy as np
 
-ADV = Path(__file__).resolve().parents[1]
-from opendbc.car.subaru.values import CarControllerParams  # noqa: E402
+from opendbc.car.subaru.values import CarControllerParams
 
-from .corpus import files, packets
+from .corpus import files, packets, workspace_root
 from .passive import validated
 
 SPEED_BINS = [(0.0, 5.0), (5.0, 10.0), (10.0, 15.0), (15.0, 20.0), (20.0, 25.0), (25.0, 40.0)]
@@ -34,8 +33,7 @@ def _analyze_segment(arg):
     seg_idx, path = arg
     ci, lr, _ = validated(path, public=True)
     rows = {
-        b: {"throttle": [], "rpm": [], "brake_active": [], "brake_off": [], "accel_on_gas": [], "accel_on_brake": []}
-        for b in BIN_LABELS
+        b: {"throttle": [], "rpm": [], "brake_active": [], "accel_on_gas": [], "accel_on_brake": []} for b in BIN_LABELS
     }
     summary = {
         "segment": seg_idx,
@@ -51,11 +49,7 @@ def _analyze_segment(arg):
         "throttle_max_obs": 0,
         "rpm_max_obs": 0,
         "brake_max_obs": 0,
-        "accel_min_mps2": 0.0,
-        "accel_max_mps2": 0.0,
     }
-    prev_t = None
-    prev_v = None
     sample_i = 0
 
     for t, frames in packets(lr):
@@ -65,10 +59,7 @@ def _analyze_segment(arg):
         summary["valid_updates"] += 1
         cs = ci.CS
         v = float(state.vEgo)
-        a = 0.0
-        if prev_t is not None and 0.005 <= (t - prev_t) * 1e-9 <= 0.15:
-            a = float(np.clip((v - prev_v) / ((t - prev_t) * 1e-9), -6.0, 5.0))
-        prev_t, prev_v = t, v
+        a = float(state.aEgo)
 
         aeb = int(cs.es_brake_msg["AEB_Status"])
         if aeb != 0:
@@ -96,8 +87,6 @@ def _analyze_segment(arg):
         summary["throttle_max_obs"] = max(summary["throttle_max_obs"], thr)
         summary["rpm_max_obs"] = max(summary["rpm_max_obs"], rpm)
         summary["brake_max_obs"] = max(summary["brake_max_obs"], brk)
-        summary["accel_min_mps2"] = min(summary["accel_min_mps2"], a)
-        summary["accel_max_mps2"] = max(summary["accel_max_mps2"], a)
 
         # Subsample 1 in 5 updates (20 Hz) for memory-compact percentile statistics.
         sample_i += 1
@@ -109,8 +98,6 @@ def _analyze_segment(arg):
         if brk_act or brk > 0:
             rows[bl]["brake_active"].append(brk)
             rows[bl]["accel_on_brake"].append(a)
-        else:
-            rows[bl]["brake_off"].append(brk)
         if thr > CarControllerParams.THROTTLE_INACTIVE + 20:
             rows[bl]["accel_on_gas"].append(a)
 
@@ -122,9 +109,10 @@ def _pct(arr, q):
 
 
 def main():
+    root = workspace_root()
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--public-corpus", type=Path, default=ADV / "cache/forester_public")
-    p.add_argument("--out", type=Path, default=ADV / "../../outputs/Drive-Lab/results/forester")
+    p.add_argument("--public-corpus", type=Path, default=root / "cache/forester_public")
+    p.add_argument("--out", type=Path, default=root / "../../outputs/Drive-Lab/results/forester")
     p.add_argument("--jobs", type=int, default=4)
     args = p.parse_args()
 
@@ -204,6 +192,7 @@ def main():
             "BRAKE_MAX": CarControllerParams.BRAKE_MAX,
         },
         "speed_bins": bins_report,
+        "acceleration_source": "CarState.aEgo, openpilot's filtered acceleration estimate",
         "command_limits": None,
         "factory_protections": "Unchanged. The reader has no vehicle transport or command interface.",
         "evidence_status": "Observed values cannot establish safe command bounds or emergency-braking coexistence.",
@@ -213,12 +202,13 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "longitudinal-study.json").write_text(json.dumps(report, indent=2) + "\n")
 
+    static = report["static_opendbc_constants"]
     lines = [
         "# 2023 Subaru Forester Sport Longitudinal & AEB Observations",
         "",
         "Empirical passive replay across all **50 public 2023 Forester Sport segments** (`commaCarSegments`, 1 vehicle, `noOutput`).",
         f"- Valid CAN updates: `{totals['valid_updates']:,}` (`{totals['cruise_enabled_updates']:,}` ACC active, `{totals['brake_active_updates']:,}` braking, `{totals['cruise_hold_updates']:,}` hold)",
-        f"- Observed global ranges: `Cruise_Throttle` `{totals['throttle_min_obs']}..{totals['throttle_max_obs']}` (static `808..3400`, inactive `1818`), `Cruise_RPM` max `{totals['rpm_max_obs']}` (static max `3600`), `Brake_Pressure` max `{totals['brake_max_obs']}` (static max `600`).",
+        f"- Observed global ranges: `Cruise_Throttle` `{totals['throttle_min_obs']}..{totals['throttle_max_obs']}` (static `{static['THROTTLE_MIN']}..{static['THROTTLE_MAX']}`, inactive `{static['THROTTLE_INACTIVE']}`), `Cruise_RPM` max `{totals['rpm_max_obs']}` (static max `{static['RPM_MAX']}`), `Brake_Pressure` max `{totals['brake_max_obs']}` (static max `{static['BRAKE_MAX']}`).",
         f"- `AEB_Status` values seen: `{totals['aeb_status_vals']}` | `FCW` updates: `{totals['fcw_updates']}` | `PCB_Off` updates: `{totals['pcb_off_updates']}`.",
         "",
         "## Observed values during cruise (`v_ego` m/s)",
@@ -233,6 +223,8 @@ def main():
             f"{v['brake_p95']} / {v['brake_p99']} / {v['brake_max']} | {v['accel_gas_p95_mps2']} m/s² | {v['accel_brake_p05_mps2']} m/s² |"
         )
     lines += [
+        "",
+        "The two acceleration columns use openpilot's filtered acceleration estimate (`CarState.aEgo`).",
         "",
         "## Interpretation",
         "",

@@ -2,19 +2,19 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
+import tarfile
 from pathlib import Path
 
 from e2e_planner.causal import checksum
 
-ROOT = Path(__file__).resolve().parents[1]
+from .aggregate import read
+
+ROOT = Path(__file__).absolute().parents[1]
 RUN = ROOT / "experiments/run"
 RESULTS = ROOT / "../../outputs/Drive-Lab/results"
-
-
-def read(p):
-    return json.loads(p.read_text())
 
 
 def write(p, lines):
@@ -203,11 +203,12 @@ def original():
     shutil.copyfile(ROOT / "study/probe_v2/motion_past.json", dest / "motion.json")
     shutil.copyfile(RUN / "highway.json", dest / "highway-ablation.json")
     orig = ROOT / "experiments/original-40d8b59"
+    with tarfile.open(orig / "source.tar.gz") as source:
+        packed = {m.name: hashlib.file_digest(source.extractfile(m), "sha256").hexdigest() for m in source if m.isfile()}
     count = 0
     for row in (orig / "SHA256SUMS").read_text().splitlines():
         sha, name = row.split("  ", 1)
-        p = orig / name
-        if checksum(p) != sha:
+        if (packed.get(name) or checksum(orig / name)) != sha:
             raise ValueError("original snapshot changed")
         count += 1
     checkpoints = {str(p.name): checksum(p) for p in (orig / "e2e_planner").glob("*.pt")}

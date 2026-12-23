@@ -1,7 +1,9 @@
+import json
 import numpy as np
 import pytest
-from .challenge import signal_tests, check_lead
+from .challenge import signal_tests, check_lead, verify
 from .events import Actors, intersects, rotate, path_yaw, pick
+from .packets import digest
 
 
 def world(x=10.0, y=0.0, v=0.0, heading=0.0):
@@ -69,3 +71,26 @@ def test_source_time_as_integer():
   scene = Scene.__new__(Scene)
   scene.epoch = 315969904399927214
   assert scene.seconds(scene.epoch + 11) == pytest.approx(11e-9, abs=1e-15)
+
+
+def test_event_receipt_covers_index_and_selection(tmp_path):
+  task = tmp_path / 'task'
+  for folder in ('cards', 'sealed'):
+    (task / folder).mkdir(parents=True)
+  (task / 'cards/E01.jpg').write_text('card')
+  (task / 'sealed/E01.npy').write_text('frames')
+  card = digest(task / 'cards/E01.jpg')
+  index, selection = task / 'sealed/index.json', tmp_path / 'selection.json'
+  (task / 'card-manifest.json').write_text(json.dumps({'E01': card}))
+  index.write_text(json.dumps({'E01': {'card_sha256': card, 'paired_sha256': digest(task / 'sealed/E01.npy'), 'stamp': 160}}))
+  selection.write_text(json.dumps({'E01': {'record': 'val/a/', 'group': 'stop'}}))
+  entry, receipt = tmp_path / 'direct.jsonl', tmp_path / 'receipt.json'
+  entry.write_text(json.dumps({'case': 'E01', 'card_sha256': card, 'xy': [[1.0, 0.0]] * 5}))
+  verify(tmp_path, entry, receipt, seal=True)
+  verify(tmp_path, entry, receipt)
+  for path, old, new in [(index, '160', '540'), (selection, 'stop', 'move')]:
+    original = path.read_text()
+    path.write_text(original.replace(old, new))
+    with pytest.raises(ValueError, match='invalid receipt'):
+      verify(tmp_path, entry, receipt)
+    path.write_text(original)

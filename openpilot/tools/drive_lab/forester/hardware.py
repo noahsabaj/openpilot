@@ -6,6 +6,8 @@ import json
 import re
 from pathlib import Path
 
+from .corpus import check
+
 # The observed byte subsequences agree with a documented Forester software pair.
 # Do not infer a part revision, board, hardware utilization or update eligibility from this comparison.
 PAIRS = {
@@ -21,21 +23,20 @@ REFERENCES = {
 
 def read_service(path: Path):
     """Optional transcription of three non-identifying service-sheet fields. Never accept free text."""
-    if path.is_symlink() or not path.is_file() or not 1 <= path.stat().st_size <= 512:
-        raise ValueError("invalid service file")
+    check(not path.is_symlink() and path.is_file() and 1 <= path.stat().st_size <= 512, "invalid service file")
 
     def unique(pairs):
-        if len(dict(pairs)) != len(pairs):
-            raise ValueError("repeated field")
+        check(len(dict(pairs)) == len(pairs), "repeated field")
         return dict(pairs)
 
     obj = json.loads(path.read_text(), object_pairs_hook=unique)
-    if not isinstance(obj, dict) or not obj or set(obj) - {"assembly", "control", "recognition"}:
-        raise ValueError("use only assembly, control and recognition")
+    check(
+        isinstance(obj, dict) and obj and not set(obj) - {"assembly", "control", "recognition"},
+        "use only assembly, control and recognition",
+    )
     for key, v in obj.items():
         pattern = r"87501SJ[0-9]{3}" if key == "assembly" else r"[0-9A-F]{8}"
-        if not isinstance(v, str) or re.fullmatch(pattern, v) is None:
-            raise ValueError("unsupported service value")
+        check(isinstance(v, str) and re.fullmatch(pattern, v), "unsupported service value")
     return obj
 
 

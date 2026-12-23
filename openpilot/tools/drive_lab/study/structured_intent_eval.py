@@ -12,13 +12,12 @@ from pathlib import Path
 
 import numpy as np
 
-from openpilot.tools.trajectory_lab.challenge import signal_tests
-from openpilot.tools.trajectory_lab.compare import HORIZONS, metrics, summarize, xy
-from openpilot.tools.trajectory_lab.events import Scene
+from openpilot.tools.trajectory_lab.compare import HORIZONS, xy
 
-ADV = Path(__file__).resolve().parents[1]
-OUT = ADV / '../../outputs/Drive-Lab/results'
-VALID_INTENTS = frozenset({'STOP', 'DEPART', 'YIELD', 'CRUISE'})
+from study import suite
+
+VALID_INTENTS = ('STOP', 'DEPART', 'YIELD', 'CRUISE')
+MODES = {'Intent STOP (1.5)': 'stop_fixed_1.5', 'Intent STOP+YIELD (dist)': 'stop_yield_dist', 'Intent FULL (+DEPART)': 'stop_yield_depart'}
 
 
 def load_intent_csv(path: Path, expected_cases: list[str]):
@@ -52,25 +51,9 @@ def load_intent_csv(path: Path, expected_cases: list[str]):
 def brake_along_polyline(base_xy, decel_mps2, *, min_speed_mps=0.0):
   """Smoothly brake along base polyline down to min_speed_mps (0 for full stop, >0 for rolling yield)."""
   p = xy(base_xy)
-  pts = np.vstack(([0.0, 0.0], p))
-  segs = np.linalg.norm(np.diff(pts, axis=0), axis=1)
-  s_base = np.r_[0.0, np.cumsum(segs)]
-  v0 = float(segs[0])
-  if v0 <= min_speed_mps + 1e-4 or decel_mps2 <= 1e-6:
+  if float(np.linalg.norm(p[0])) <= min_speed_mps + 1e-4 or decel_mps2 <= 1e-6:
     return p.copy()
-  a = float(np.clip(decel_mps2, 0.4, 3.5))
-  t_floor = (v0 - min_speed_mps) / a
-  s_floor = v0 * t_floor - 0.5 * a * t_floor * t_floor
-  out = np.empty_like(p)
-  for i, t in enumerate(HORIZONS):
-    if t <= t_floor:
-      s_mod = v0 * t - 0.5 * a * t * t
-    else:
-      s_mod = s_floor + min_speed_mps * (t - t_floor)
-    s_hyb = min(float(s_base[i + 1]), float(s_mod))
-    out[i, 0] = float(np.interp(s_hyb, s_base, pts[:, 0]))
-    out[i, 1] = float(np.interp(s_hyb, s_base, pts[:, 1]))
-  return out
+  return suite.brake(p, float(np.clip(decel_mps2, 0.4, 3.5)), min_speed_mps)
 
 
 def structured_hybrid(base_xy, intent_row, *, mode='stop_yield_dist', min_conf=0.55):
@@ -116,29 +99,6 @@ def structured_hybrid(base_xy, intent_row, *, mode='stop_yield_dist', min_conf=0
   return p.copy()
 
 
-def _eval_row(path, truth, actors=None):
-  row = metrics(path, truth)
-  last = float(np.linalg.norm(path[4] - path[3]))
-  err = float(np.linalg.norm(path[4] - truth[4]))
-  row['predicted_still'] = bool(last <= 1.0)
-  row['stop'] = bool(last <= 1.0 and err <= 5.0)
-  if actors is not None:
-    row.update(signal_tests(path, truth, actors))
-  return row
-
-
-def _summarize_group(rows, has_actors):
-  s = summarize(rows)
-  s['predicted_still'] = sum(r['predicted_still'] for r in rows)
-  s['stop'] = sum(r['stop'] for r in rows)
-  if has_actors:
-    for k in ('stop_3m', 'stop_7m', 'depart', 'clear', 'progress', 'clear_and_progress'):
-      s[k] = sum(r[k] for r in rows)
-  dx = [float(r['end_dx_m']) for r in rows]
-  s['median_end_dx_m'] = round(float(np.median(dx)), 3)
-  return s
-
-
 def render_markdown(rep):
   lines = [
     '# Structured Blind VLM Intent Teacher (`STOP / DEPART / YIELD / CRUISE`) Report',
@@ -157,139 +117,39 @@ def render_markdown(rep):
       lines.append(f"| `{code}/{g}` | {n} | {dist['STOP']} | {dist['DEPART']} | {dist['YIELD']} | {dist['CRUISE']} |")
 
   lines += ['', '## 2. Structured Intent Hybrid vs Standalone & Coordinate-Only Hybrids', '']
-  for code in ('C', 'E', 'S'):
-    lines.append(f'### Set `{code}`')
-    lines.append('')
-    for g, models in rep['studies'][code].items():
-      first = next(iter(models.values()))
-      has_extra = 'clear_and_progress' in first
-      lines.append(f"#### `{code}/{g}` (`n={first['n']}`)")
-      lines.append('')
-      if has_extra:
-        lines.append('| Model | ADE | 1 s err | 5 s err | `still` | `stop` (≤5 m) | `depart` | `clear+prog` | med dx |')
-        lines.append('|---|---:|---:|---:|---:|---:|---:|---:|---:|')
-      else:
-        lines.append('| Model | ADE | 1 s err | 5 s err | `still` | `stop` (≤5 m) | med dx |')
-        lines.append('|---|---:|---:|---:|---:|---:|---:|')
-      for mname, v in models.items():
-        if has_extra:
-          lines.append(
-            f"| {mname} | {v['ade_m']:.2f} m | {v['one_second_m']:.2f} m | {v['endpoint_m']:.2f} m | "
-            f"{v['predicted_still']}/{v['n']} | {v['stop']}/{v['n']} | {v['depart']}/{v['n']} | "
-            f"{v['clear_and_progress']}/{v['n']} | {v['median_end_dx_m']:+.2f} m |"
-          )
-        else:
-          lines.append(
-            f"| {mname} | {v['ade_m']:.2f} m | {v['one_second_m']:.2f} m | {v['endpoint_m']:.2f} m | "
-            f"{v['predicted_still']}/{v['n']} | {v['stop']}/{v['n']} | {v['median_end_dx_m']:+.2f} m |"
-          )
-      lines.append('')
-  return '\n'.join(lines)
+  for code, groups in rep['studies'].items():
+    lines += [f'### Set `{code}`', '', *suite.tables(code, groups, '####')]
+  return lines
 
 
 def main():
-  prev_hyb = json.loads((OUT / 'hybrid-125-report.json').read_text()) if (OUT / 'hybrid-125-report.json').is_file() else None
+  previous = json.loads((suite.OUT / 'hybrid-125-report.json').read_text())['studies']
+  studies, confusion, everything = {}, {}, {}
+  for code, groups in suite.GROUPS.items():
+    trajs, actors = suite.cases(code)
+    intents = load_intent_csv(suite.OUT / code / 'gemini-intent.csv', [t['case'] for t in trajs])
+    everything.update(intents)
 
-  specs = [
-    ('C', ADV / 'bench/results/trajectories.json', OUT / 'C/gemini-intent.csv', None, None, None, ('fixed', 'enriched')),
-    (
-      'E',
-      ADV / 'study/results/trajectories.json',
-      OUT / 'E/gemini-intent.csv',
-      ADV / 'study/selection.json',
-      ADV / 'study/task/sealed/index.json',
-      ADV / 'study/raw',
-      ('stop', 'stopped_car', 'red_light', 'depart', 'green_light', 'conflict', 'control'),
-    ),
-    (
-      'S',
-      ADV / 'study/signals/results/trajectories.json',
-      OUT / 'S/gemini-intent.csv',
-      ADV / 'study/signals/selection.json',
-      ADV / 'study/signals/task/sealed/index.json',
-      ADV / 'study/raw',
-      ('stop', 'red_light', 'move', 'green_approach'),
-    ),
-  ]
+    def predict(t, intents=intents):
+      base = suite.forecasts(t)
+      row = intents[t['case']]
+      return base | {f'{b} + {label}': structured_hybrid(base[b], row, mode=mode) for b in base for label, mode in MODES.items()}
 
-  studies = {}
-  confusion = {}
-  all_intents = {}
-  modes = [
-    ('Intent STOP (1.5)', 'stop_fixed_1.5'),
-    ('Intent STOP+YIELD (dist)', 'stop_yield_dist'),
-    ('Intent FULL (+DEPART)', 'stop_yield_depart'),
-  ]
-
-  for code, traj_p, csv_p, sel_p, idx_p, raw_dir, groups in specs:
-    trajs = json.loads(traj_p.read_text())
-    expected = [t['case'] for t in trajs]
-    intents = load_intent_csv(csv_p, expected)
-    all_intents.update(intents)
-
-    has_actors = sel_p is not None
-    scenes = {}
-    if has_actors:
-      roles = json.loads(sel_p.read_text())
-      index = json.loads(idx_p.read_text())
-      for t in trajs:
-        k = t['case']
-        sc = Scene((raw_dir / roles[k]['record']).resolve())
-        scenes[k] = sc.actors(sc.seconds(index[k]['stamp']))
-
-    # Intent confusion by group.
+    studies[code] = suite.score(trajs, actors, predict, groups)
     confusion[code] = {}
-    for g in groups:
-      sub = [t for t in trajs if g in (t['panel'], t.get('subtype', ''))]
-      if not sub:
-        continue
-      counts = {k: 0 for k in ('STOP', 'DEPART', 'YIELD', 'CRUISE')}
-      for t in sub:
-        counts[intents[t['case']]['intent']] += 1
-      confusion[code][g] = counts
+    for g, block in studies[code].items():
+      found = [intents[t['case']]['intent'] for t in trajs if g in (t['panel'], t.get('subtype', ''))]
+      confusion[code][g] = {k: found.count(k) for k in VALID_INTENTS}
+      # The earlier coordinate-based hybrids at 1.5 m/s^2, for reference.
+      old = previous[code]['decel_sensitivity']['1.5'].get(g, {})
+      for teacher in ('Gemini', 'ChatGPT'):
+        for base in ('Scarab', 'Springbok'):
+          name = f'{base} + {teacher} STOP'
+          if name in old:
+            block[f'{name} (coord 1.5)'] = old[name]
 
-    rows = []
-    model_names = ['Scarab', 'Springbok'] + [f'{b} + {ml}' for b in ('Scarab', 'Springbok') for ml, _ in modes]
-    for t in trajs:
-      k = t['case']
-      truth = xy(t['observed'])
-      actors = scenes.get(k)
-      preds = {
-        'Scarab': xy(t['forecasts']['Scarab']),
-        'Springbok': xy(t['forecasts']['Springbok']),
-      }
-      for b in ('Scarab', 'Springbok'):
-        for ml, mkey in modes:
-          preds[f'{b} + {ml}'] = structured_hybrid(preds[b], intents[k], mode=mkey)
-      for mname, path in preds.items():
-        st = _eval_row(path, truth, actors=actors)
-        st['end_dx_m'] = float(path[4, 0] - truth[4, 0])
-        rows.append({'case': k, 'panel': t['panel'], 'subtype': t.get('subtype', ''), 'model': mname, **st})
-
-    studies[code] = {}
-    for g in groups:
-      g_rows = [r for r in rows if g in (r['panel'], r['subtype'])]
-      if not g_rows:
-        continue
-      block = {}
-      for mname in model_names:
-        block[mname] = _summarize_group([r for r in g_rows if r['model'] == mname], has_actors)
-      # Also include previous coordinate-based 1.5 m/s^2 hybrids for apples-to-apples reference!
-      if prev_hyb and code in prev_hyb['studies'] and g in prev_hyb['studies'][code]['decel_sensitivity']['1.5']:
-        for k_prev in ('Scarab + Gemini STOP', 'Springbok + Gemini STOP', 'Scarab + ChatGPT STOP', 'Springbok + ChatGPT STOP'):
-          if k_prev in prev_hyb['studies'][code]['decel_sensitivity']['1.5'][g]:
-            block[f'{k_prev} (coord 1.5)'] = prev_hyb['studies'][code]['decel_sensitivity']['1.5'][g][k_prev]
-      studies[code][g] = block
-
-  report = {
-    'total_cases': len(all_intents),
-    'intent_confusion': confusion,
-    'studies': studies,
-    'intents': all_intents,
-  }
-  (OUT / 'structured-intent-report.json').write_text(json.dumps(report, indent=2, allow_nan=False) + '\n')
-  (OUT / 'structured-intent-report.md').write_text(render_markdown(report))
-  print(f'Wrote {OUT / "structured-intent-report.json"} and .md ({len(all_intents)} cases)', flush=True)
+  report = {'total_cases': len(everything), 'intent_confusion': confusion, 'studies': studies, 'intents': everything}
+  suite.write('structured-intent-report', report, render_markdown(report))
 
 
 if __name__ == '__main__':

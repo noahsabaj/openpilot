@@ -5,10 +5,18 @@ The timing rule uses host arrival, never assuming equal USB capture latency.
 """
 
 from collections import deque
+import contextlib
+from dataclasses import dataclass, replace
+from queue import Empty, Queue
+import threading
+import time
+
 import cv2
 import numpy as np
 
-from .bev import FORWARD_ROLES, BevTracker, evaluate_sidecar, fuse_detections, lift_frame
+from . import depth
+from .bev import FORWARD_ROLES, BevTracker, evaluate_sidecar
+from .lens import undistort
 from .rig import Projector, directions, ground, require
 from .transport import from_nv12
 
@@ -61,6 +69,53 @@ class Window:
     return batch
 
 
+@dataclass(frozen=True)
+class Observation:
+  """Tracks from one finished detection pass. `epoch` counts outages before its frames arrived."""
+
+  epoch: int
+  stamp: int
+  took: int
+  tracks: list
+  alerts: list
+
+
+def local_pinhole(cam, box):
+  """Pinhole camera with the same rays through the bottom and top center of this box.
+
+  depth.estimate reads the lens only through those two rays, and its own inversion
+  drifts at wide angles. None if the lens has no ray at either point.
+  """
+  x1, y1, x2, y2 = box
+  mid = (x1 + x2) / 2
+  rays = [undistort(cam, mid, y) for y in (y2, y1)]
+  if None in rays or rays[0][1] <= rays[1][1]:
+    return None
+  (ub, vb), (ut, vt) = rays
+  fx, fy = cam.K[0, 0], (y2 - y1) / (vb - vt)
+  skew = -fx * (ub - ut) / (vb - vt)
+  K = np.array([[fx, skew, mid - fx * ub - skew * vb], [0, fy, y2 - fy * vb], [0, 0, 1]])
+  return replace(cam, K=K, lens='pinhole', coeffs=())
+
+
+def lift(cameras, packets, *, min_score):
+  found = []
+  for role, packet in packets.items():
+    for det in packet['detections']:
+      cam = cameras[role]
+      if cam.lens != 'pinhole':
+        cam = local_pinhole(cam, det['box'])
+      if cam is None:
+        continue
+      x1, _, x2, y2 = det['box']
+      if y2 >= cam.height - 1:
+        # depth.estimate drops a box cut off at the bottom edge, which is every car right beside a side camera.
+        # The edge is as far as its contact with the ground can be. Marking the top as cut off too leaves out the size check.
+        det = {**det, 'box': [x1, 0.0, x2, cam.height - 1.01]}
+      found += depth.lift({role: cam}, {role.name: {'detections': [det]}}, min_score=min_score)
+  return found
+
+
 def text(im, message, x, y, scale=0.54, color=INK):
   cv2.putText(im, message, (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, color, 1, cv2.LINE_AA)
 
@@ -68,17 +123,23 @@ def text(im, message, x, y, scale=0.54, color=INK):
 class Preview:
   name = 'Drive Lab / Bench only'
 
-  def __init__(self, cameras, *, display=None, detector=None, bev_min_score=0.35, bev_min_hits=2):
+  def __init__(self, cameras, *, display=None, detector=None, bev_min_score=0.35, bev_min_hits=2, clock=time.monotonic_ns):
     self.cameras = cameras
     self.window = Window(cameras)
     self.project = Projector(cameras, directions(1280, 136), parallel=True)
     self.bird = Projector(cameras, ground(BIRD_SIZE, BIRD_STEP_M))
     self.detector = detector
     self.bev_min_score = float(bev_min_score)
-    self.tracker = BevTracker(min_hits=bev_min_hits, max_misses=3) if detector is not None else None
+    self.bev_min_hits = bev_min_hits
+    self.clock = clock
+    self.epoch = 0
+    self.tracker = None  # Touched only by the detection thread.
+    self.observation = None
+    self.failure = None
     self.last_tracks = []
     self.last_alerts = []
-    self._last_bev_ts = -1
+    self.jobs = Queue(maxsize=1)
+    self.worker = None
     self.shown_at = None
     self.present = self._screen if display is None else display
     self.next_paint = 0
@@ -88,8 +149,48 @@ class Preview:
         require(bool(cv2.currentUIFramework()), 'a window-enabled OpenCV build is needed for --preview')
       cv2.namedWindow(self.name, cv2.WINDOW_NORMAL)
       cv2.resizeWindow(self.name, 1280, 640)
+    if detector is not None:
+      self.worker = threading.Thread(target=self._detect_newest, daemon=True)
+      self.worker.start()
 
-  def _draw_bev_hud(self, bview, tracks, alerts):
+  def _offer_job(self, job):
+    """Replace a waiting job, so the detector always takes the newest frames next."""
+    with contextlib.suppress(Empty):
+      self.jobs.get_nowait()
+    self.jobs.put(job)
+
+  def _detect_newest(self):
+    try:
+      while (job := self.jobs.get()) is not None:
+        if job[0] == self.epoch:
+          self._detect(*job)
+    except Exception as exc:
+      self.failure = exc
+
+  def _detect(self, epoch, stamp, frames):
+    last = self.observation
+    fresh = last is None or last.epoch != epoch
+    if not fresh and stamp <= last.stamp:
+      return
+    started = self.clock()
+    packets = {role: {'detections': self.detector(im)} for role, im in frames.items()}
+    objects = depth.fuse(lift(self.cameras, packets, min_score=self.bev_min_score))
+    took = self.clock() - started
+    # Tracks expire by missed passes, not by time, so they must not outlive an outage or a long gap.
+    if fresh or stamp - last.stamp > max(2_000_000_000, 3 * last.took):
+      self.tracker = BevTracker(min_hits=self.bev_min_hits, max_misses=3)
+    tracks = self.tracker.step(stamp, objects)
+    alerts = evaluate_sidecar(tracks, plan_xy=[[5.0, 0.0], [10.0, 0.0], [15.0, 0.0], [20.0, 0.0]])
+    self.observation = Observation(epoch, stamp, took, tracks, alerts)
+
+  def _current(self, now):
+    """Last finished pass, unless an outage followed it or it is older than two passes plus the painting delays."""
+    seen = self.observation
+    if seen is None or seen.epoch != self.epoch or now - seen.stamp > 500_000_000 + 2 * seen.took:
+      return None
+    return seen
+
+  def _draw_bev_hud(self, bview, tracks, alerts, age_ms):
     half = BIRD_SIZE / 2.0
     ppm = 1.0 / BIRD_STEP_M
 
@@ -126,9 +227,12 @@ class Preview:
       text(bview, f'T{tr.track_id}{"*" if nf else ""}', min(px + 8, BIRD_SIZE - 42), max(py + 4, 14), 0.42, INK)
 
     kinds = sorted({ALERT_LABELS.get(a['kind'], a['kind']) for a in alerts})
-    banner = f'BEV · {len(confirmed)} tracks · ' + (' / '.join(kinds) if kinds else 'Clear')
+    if age_ms is None:
+      banner = 'BEV: no current detections'
+    else:
+      banner = f'BEV: {len(confirmed)} tracks, {age_ms:.0f} ms old: ' + (' / '.join(kinds) if kinds else 'Clear')
     cv2.rectangle(bview, (4, BIRD_SIZE - 26), (BIRD_SIZE - 4, BIRD_SIZE - 4), DARK, -1)
-    text(bview, banner, 10, BIRD_SIZE - 10, 0.44, ALERT if kinds else ACCENT)
+    text(bview, banner, 10, BIRD_SIZE - 10, 0.44, ALERT if kinds else GAP if age_ms is None else ACCENT)
 
   def _screen(self, img):
     if img is not None:
@@ -141,19 +245,17 @@ class Preview:
     pano, mask = self.project.render(frames)
     bview, _ = self.bird.render(frames)
     times = [ts for ts, _ in batch.values()]
-    if self.detector is not None and self.tracker is not None:
+    if self.worker is not None:
+      self.check()
+      seen = None
       if times:
-        ts_now = max(times)
-        if ts_now > self._last_bev_ts:
-          pkts = {k.name: {'ns': batch[k][0], 'detections': self.detector(frames[k])} for k in batch}
-          fused = fuse_detections(lift_frame(self.cameras, pkts, min_score=self.bev_min_score))
-          self.last_tracks = self.tracker.step(ts_now, fused)
-          self.last_alerts = evaluate_sidecar(self.last_tracks, plan_xy=[[5.0, 0.0], [10.0, 0.0], [15.0, 0.0], [20.0, 0.0]])
-          self._last_bev_ts = ts_now
+        self._offer_job((self.epoch, max(times), frames))
+        seen = self._current(max(times))
       else:
-        self.last_tracks = []
-        self.last_alerts = []
-      self._draw_bev_hud(bview, self.last_tracks, self.last_alerts)
+        self.epoch += 1
+      self.last_tracks = seen.tracks if seen else []
+      self.last_alerts = seen.alerts if seen else []
+      self._draw_bev_hud(bview, self.last_tracks, self.last_alerts, (max(times) - seen.stamp) / 1e6 if seen else None)
     output[47:183] = pano
     output[214:616, 868:1270] = bview
     info = f'{(max(times) - min(times)) / 1e6:.1f} ms host span' if times else 'NO FRESH DATA'
@@ -182,12 +284,13 @@ class Preview:
   def offer(self, role, stamp, buf):
     self.window.accept(role, stamp, buf)
 
+  def check(self):
+    if self.failure is not None:
+      raise RuntimeError('live detection stopped') from self.failure
+
   def tick(self, now):
-    if self.shown_at is not None and now - self.shown_at > self.window.expire:
-      self.shown_at = None
-      self.next_paint = now + 90_000_000
-      return self.present(self.render({}))
-    if now < self.next_paint:
+    expired = self.shown_at is not None and now - self.shown_at > self.window.expire
+    if now < self.next_paint and not expired:
       return True
     # Wait one alignment window for the other cameras before drawing the first set.
     if self.shown_at is None and any(self.window.pending.values()):
@@ -195,12 +298,16 @@ class Preview:
       if 0 <= now - oldest < self.window.tolerance and not all(self.window.pending.values()):
         return True
     samples = self.window.take(now)
-    if not samples:
+    if not samples and not expired:
       return self.present(None)
-    self.shown_at = min(stamp for stamp, _ in samples.values())
+    # An expired picture is an outage only when no newer frames can replace it.
+    self.shown_at = min((stamp for stamp, _ in samples.values()), default=None)
     self.next_paint = now + 90_000_000
     return self.present(self.render(samples))
 
   def close(self):
+    if self.worker is not None:
+      self._offer_job(None)
+      self.worker.join(timeout=5)
     if self.own:
       cv2.destroyWindow(self.name)

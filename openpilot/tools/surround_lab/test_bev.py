@@ -130,7 +130,7 @@ def test_tracker_ego_motion_and_sidecar_alerts():
     evaluate_sidecar([], plan_xy=[[1.0, float('nan')]])
 
 
-def test_ring_study_bev_cli_smoke(tmp_path):
+def test_ring_study_bev_smoke(tmp_path):
   import json
   import pyarrow as pa
   import pyarrow.feather as ft

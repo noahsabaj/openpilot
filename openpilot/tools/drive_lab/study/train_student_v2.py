@@ -1,5 +1,5 @@
 """Train & evaluate #1A (Frozen-Springbok 16,384-d vs Frozen-Scarab 512-d probe on matched disjoint clips)
-and #1B (20 Hz lightweight PyTorch RGB CNN + Frozen-Scarab student on 450 disjoint signal-enriched clips).
+and #1B (20 Hz lightweight PyTorch RGB CNN + Frozen-Scarab student on 410 disjoint signal-enriched clips, target 450).
 
 Strict zero-leakage protocol:
   - All training, early stopping, hyperparameter selection, and threshold calibration happen strictly
@@ -11,8 +11,6 @@ Strict zero-leakage protocol:
 from __future__ import annotations
 
 import json
-from pathlib import Path
-import sys
 import time
 
 import numpy as np
@@ -20,56 +18,30 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-ADV = Path(__file__).resolve().parents[1]
-if str(ADV) not in sys.path:
-  sys.path.insert(0, str(ADV))
-
-from openpilot.tools.trajectory_lab.challenge import signal_tests
-from openpilot.tools.trajectory_lab.compare import metrics, summarize, xy
-from openpilot.tools.trajectory_lab.events import Scene
-
+from e2e_planner.model import DSConvBlock
+from study import suite
 from study.probe_train import (
   Standardizer,
   apply_probe_policy,
   calibrate_policy_on_dev,
+  fit_decel,
   fit_logistic,
-  fit_ridge,
+  frozen_aucs,
+  frozen_groups,
+  moving_rows,
   roc_auc,
   sigmoid,
+  stop_labels,
   stratified_split,
 )
 
-PROBE_V2 = ADV / 'study/probe_v2'
-PROBE_V1 = ADV / 'study/probe'
-OUT = ADV / '../../outputs/Drive-Lab/results'
+PROBE_V2 = suite.ADV / 'study/probe_v2'
+PROBE_V1 = suite.ADV / 'study/probe'
 
 
 def set_seeds(seed=20261219):
   np.random.seed(seed)
   torch.manual_seed(seed)
-
-
-def _eval_row(path, truth, actors=None):
-  row = metrics(path, truth)
-  last = float(np.linalg.norm(path[4] - path[3]))
-  err = float(np.linalg.norm(path[4] - truth[4]))
-  row['predicted_still'] = bool(last <= 1.0)
-  row['stop'] = bool(last <= 1.0 and err <= 5.0)
-  if actors is not None:
-    row.update(signal_tests(path, truth, actors))
-  row['end_dx_m'] = float(path[4, 0] - truth[4, 0])
-  return row
-
-
-def _summarize_group(rows, has_actors):
-  s = summarize(rows)
-  s['predicted_still'] = sum(r['predicted_still'] for r in rows)
-  s['stop'] = sum(r['stop'] for r in rows)
-  if has_actors:
-    for k in ('stop_3m', 'stop_7m', 'depart', 'clear', 'progress', 'clear_and_progress'):
-      s[k] = sum(r[k] for r in rows)
-  s['median_end_dx_m'] = round(float(np.median([r['end_dx_m'] for r in rows])), 3)
-  return s
 
 
 def dual_logistic_fit_predict(Xtr, ytr, Xdv, Xte, reg_l2):
@@ -105,9 +77,8 @@ def dual_logistic_fit_predict(Xtr, ytr, Xdv, Xte, reg_l2):
 def fit_linear_probe(X_all, X_te, y_stop, y_dec, scarab_or_sp_all, obs_all, regimes, tr_idx, dv_idx, *, moving_only=False):
   """Fit L2-logistic + Ridge deceleration probe strictly on tr_idx, select reg + policy strictly on dv_idx."""
   if moving_only:
-    mov = np.array([r in ('stop', 'sig_stop', 'slowdown', 'cruise', 'sig_move') for r in regimes])
-    fit_tr = np.array([i for i in tr_idx if mov[i]])
-    fit_dv = np.array([i for i in dv_idx if mov[i]])
+    fit_tr = moving_rows(tr_idx, regimes)
+    fit_dv = moving_rows(dv_idx, regimes)
   else:
     fit_tr, fit_dv = tr_idx, dv_idx
 
@@ -125,11 +96,11 @@ def fit_linear_probe(X_all, X_te, y_stop, y_dec, scarab_or_sp_all, obs_all, regi
 
   best_reg = None
   for reg in (5.0, 25.0, 100.0, 500.0, 2000.0, 10000.0):
-    w, b = fit_ridge(Xtr, y_dec[fit_tr], reg)
-    a_dv = np.clip(Xdv @ w + b, 0.0, 3.5)
+    decel = fit_decel(Xtr, y_dec[fit_tr], reg)
+    a_dv = decel(Xdv)
     mae = float(np.mean(np.abs(a_dv - y_dec[fit_dv])))
     if best_reg is None or mae < best_reg['mae']:
-      best_reg = {'reg': reg, 'mae': mae, 'a_dv': a_dv, 'a_te': np.clip(Xte @ w + b, 0.0, 3.5)}
+      best_reg = {'reg': reg, 'mae': mae, 'a_dv': a_dv, 'a_te': decel(Xte)}
 
   # Map sig_stop -> stop and sig_move -> cruise for policy calibration regime labels.
   norm_reg = ['stop' if r == 'sig_stop' else ('cruise' if r == 'sig_move' else r) for r in regimes]
@@ -180,22 +151,6 @@ def extract_signal_color_stats(rgb_img_nhwc: np.ndarray) -> np.ndarray:
       f_r = m[:, :, (2 * w) // 3 :].mean(axis=(1, 2))
       feats.extend([np.log1p(frac * 1e4), np.log1p(f_l * 1e4), np.log1p(f_c * 1e4), np.log1p(f_r * 1e4)])
   return np.stack(feats, axis=1).astype(np.float32)  # 36 floats
-
-
-class DSConvBlock(nn.Module):
-  def __init__(self, c_in, c_out, stride=2):
-    super().__init__()
-    self.net = nn.Sequential(
-      nn.Conv2d(c_in, c_in, 3, stride=stride, padding=1, groups=c_in, bias=False),
-      nn.BatchNorm2d(c_in),
-      nn.GELU(),
-      nn.Conv2d(c_in, c_out, 1, bias=False),
-      nn.BatchNorm2d(c_out),
-      nn.GELU(),
-    )
-
-  def forward(self, x):
-    return self.net(x)
 
 
 class TinyVisionBranch(nn.Module):
@@ -401,54 +356,10 @@ def train_torch_student(
 
 
 def evaluate_frozen_suite(model_preds_by_case):
-  specs = [
-    ('C', ADV / 'bench/results/trajectories.json', None, None, None, ('fixed', 'enriched')),
-    (
-      'E',
-      ADV / 'study/results/trajectories.json',
-      ADV / 'study/selection.json',
-      ADV / 'study/task/sealed/index.json',
-      ADV / 'study/raw',
-      ('stop', 'stopped_car', 'red_light', 'depart', 'green_light', 'conflict', 'control'),
-    ),
-    (
-      'S',
-      ADV / 'study/signals/results/trajectories.json',
-      ADV / 'study/signals/selection.json',
-      ADV / 'study/signals/task/sealed/index.json',
-      ADV / 'study/raw',
-      ('stop', 'red_light', 'move', 'green_approach'),
-    ),
-  ]
-  out = {}
-  model_names = list(model_preds_by_case)
-  for code, traj_p, sel_p, idx_p, raw_dir, groups in specs:
-    trajs = json.loads(traj_p.read_text())
-    has_actors = sel_p is not None
-    scenes = {}
-    if has_actors:
-      roles = json.loads(sel_p.read_text())
-      index = json.loads(idx_p.read_text())
-      for t in trajs:
-        k = t['case']
-        sc = Scene((raw_dir / roles[k]['record']).resolve())
-        scenes[k] = sc.actors(sc.seconds(index[k]['stamp']))
-
-    rows = []
-    for t in trajs:
-      k = t['case']
-      truth = xy(t['observed'])
-      actors = scenes.get(k)
-      for mname in model_names:
-        st = _eval_row(model_preds_by_case[mname][k], truth, actors=actors)
-        rows.append({'case': k, 'panel': t['panel'], 'subtype': t.get('subtype', ''), 'model': mname, **st})
-    out[code] = {}
-    for g in groups:
-      g_rows = [r for r in rows if g in (r['panel'], r['subtype'])]
-      if not g_rows:
-        continue
-      out[code][g] = {m: _summarize_group([r for r in g_rows if r['model'] == m], has_actors) for m in model_names}
-  return out
+  return {
+    code: suite.score(*suite.cases(code), lambda t: {m: preds[t['case']] for m, preds in model_preds_by_case.items()}, groups)
+    for code, groups in suite.GROUPS.items()
+  }
 
 
 def render_markdown(rep):
@@ -460,6 +371,7 @@ def render_markdown(rep):
     '',
     f"- **Expanded disjoint pool (#1B):** `{rep['dataset_v2']['total']}` disjoint recordings (`{rep['dataset_v2']['train_n']}` train / `{rep['dataset_v2']['dev_n']}` dev, counts: `{rep['dataset_v2']['counts']}`).",
     f"- **Matched Springbok vs Scarab pool (#1A):** `{rep['dataset_sp']['total']}` identical disjoint recordings (`{rep['dataset_sp']['train_n']}` train / `{rep['dataset_sp']['dev_n']}` dev).",
+    '- **Image range:** Argoverse images enter the models with limited-range brightness (16 to 235). openpilot cameras and the simulator use the full range (0 to 255).',
     '',
     '## 1A. Head-to-Head Representation Separability: Frozen Springbok (16,384-d) vs Frozen Scarab (512-d)',
     '',
@@ -488,34 +400,9 @@ def render_markdown(rep):
     )
 
   lines += ['', '## 2. Frozen Benchmark Comparison (`C`, `E`, `S` — Zero Test-Set Tuning)', '']
-  for code in ('C', 'E', 'S'):
-    lines.append(f'### Set `{code}`')
-    lines.append('')
-    for g, models in rep['frozen_eval'][code].items():
-      first = next(iter(models.values()))
-      has_extra = 'clear_and_progress' in first
-      lines.append(f"#### `{code}/{g}` (`n={first['n']}`)")
-      lines.append('')
-      if has_extra:
-        lines.append('| Model | ADE | 1 s err | 5 s err | `still` | `stop` (≤5 m) | `depart` | `clear+prog` | med dx |')
-        lines.append('|---|---:|---:|---:|---:|---:|---:|---:|---:|')
-      else:
-        lines.append('| Model | ADE | 1 s err | 5 s err | `still` | `stop` (≤5 m) | med dx |')
-        lines.append('|---|---:|---:|---:|---:|---:|---:|')
-      for mname, v in models.items():
-        if has_extra:
-          lines.append(
-            f"| {mname} | {v['ade_m']:.2f} m | {v['one_second_m']:.2f} m | {v['endpoint_m']:.2f} m | "
-            f"{v['predicted_still']}/{v['n']} | {v['stop']}/{v['n']} | {v['depart']}/{v['n']} | "
-            f"{v['clear_and_progress']}/{v['n']} | {v['median_end_dx_m']:+.2f} m |"
-          )
-        else:
-          lines.append(
-            f"| {mname} | {v['ade_m']:.2f} m | {v['one_second_m']:.2f} m | {v['endpoint_m']:.2f} m | "
-            f"{v['predicted_still']}/{v['n']} | {v['stop']}/{v['n']} | {v['median_end_dx_m']:+.2f} m |"
-          )
-      lines.append('')
-  return '\n'.join(lines)
+  for code, groups in rep['frozen_eval'].items():
+    lines += [f'### Set `{code}`', '', *suite.tables(code, groups, '####')]
+  return lines
 
 
 def main():
@@ -534,29 +421,13 @@ def main():
   te_scarab = te_z['scarab_xy'].astype(np.float64)
   te_spring = sp_te_z['sp_xy'].astype(np.float64)
   te_obs = te_z['obs_xy'].astype(np.float64)
-  te_obs_last = np.linalg.norm(te_obs[:, 4] - te_obs[:, 3], axis=1)
-  # Retrospective slowdown label only. This is not an input to the estimator.
-  observed_first_second = np.linalg.norm(te_obs[:, 0], axis=1)
-  te_obs_slow = (observed_first_second - te_obs_last) >= 2.0
-
-  idx_e_all = np.array([i for i, c in enumerate(te_cases) if c['study'] == 'E'])
-  idx_e_mov = np.array([i for i in idx_e_all if np.linalg.norm(te_scarab[i, 0]) >= 2.0])
-  idx_s_all = np.array([i for i, c in enumerate(te_cases) if c['study'] == 'S'])
-  idx_c_all = np.array([i for i, c in enumerate(te_cases) if c['study'] == 'C'])
-
-  def compute_test_aucs(p_te):
-    return {
-      'E_stop': round(float(roc_auc((te_obs_last[idx_e_all] <= 1.0).astype(int), p_te[idx_e_all])), 4),
-      'E_moving_stop': round(float(roc_auc((te_obs_last[idx_e_mov] <= 1.0).astype(int), p_te[idx_e_mov])), 4),
-      'S_stop': round(float(roc_auc((te_obs_last[idx_s_all] <= 1.0).astype(int), p_te[idx_s_all])), 4),
-      'C_slow': round(float(roc_auc(te_obs_slow[idx_c_all].astype(int), p_te[idx_c_all])), 4),
-    }
+  _, groups = frozen_groups(te_cases, te_scarab, te_obs)
 
   # ================= PART 1A: Matched Springbok (16,384-d) vs Scarab (512-d) =================
   sp_v2_idx = sp_tr_z['train_v2_idx'].astype(int)
   sp_regimes = [c['regime'] for c in sp_tr_meta['clips']]
   sp_tr_i, sp_dv_i = stratified_split(sp_regimes, dev_frac=0.2, seed=20261219)
-  sp_y_stop = np.array([1.0 if c['obs_last_step'] <= 1.0 else 0.0 for c in sp_tr_meta['clips']], dtype=np.float64)
+  sp_y_stop = stop_labels(sp_tr_meta['clips'])
   sp_y_dec = tr_z['opt_decel'][sp_v2_idx].astype(np.float64)
   sp_obs = tr_z['obs_xy'][sp_v2_idx].astype(np.float64)
   sc_xy_sub = tr_z['scarab_xy'][sp_v2_idx].astype(np.float64)
@@ -589,7 +460,7 @@ def main():
   ]
   for name, Xsub, Xte, base_sub, base_te, mov in specs_1a:
     res = fit_linear_probe(Xsub, Xte, sp_y_stop, sp_y_dec, base_sub, sp_obs, sp_regimes, sp_tr_i, sp_dv_i, moving_only=mov)
-    aucs = compute_test_aucs(res['p_te'])
+    aucs = frozen_aucs(groups, res['p_te'])
     part_1a[name] = {
       'dim': int(Xsub.shape[1]),
       'dev_stop_auc': res['dev_stop_auc'],
@@ -603,11 +474,11 @@ def main():
     }
     print(f"[1A] {name:30s} | dev={res['dev_stop_auc']:.3f} | E={aucs['E_stop']:.3f}/{aucs['E_moving_stop']:.3f} S={aucs['S_stop']:.3f} C={aucs['C_slow']:.3f}", flush=True)
 
-  # ================= PART 1B: 450-Clip Signal-Enriched 20 Hz RGB + Scarab Student =================
+  # ================= PART 1B: 410-Clip (target 450) Signal-Enriched 20 Hz RGB + Scarab Student =================
   v2_regimes = [c['regime'] for c in tr_meta['clips']]
   v2_norm_reg = ['stop' if r == 'sig_stop' else ('cruise' if r == 'sig_move' else r) for r in v2_regimes]
   tr_i, dv_i = stratified_split(v2_regimes, dev_frac=0.2, seed=20261219)
-  y_stop = np.array([1.0 if c['obs_last_step'] <= 1.0 else 0.0 for c in tr_meta['clips']], dtype=np.float64)
+  y_stop = stop_labels(tr_meta['clips'])
   y_dec = tr_z['opt_decel'].astype(np.float64)
   v2_scarab = tr_z['scarab_xy'].astype(np.float64)
   v2_obs = tr_z['obs_xy'].astype(np.float64)
@@ -635,7 +506,7 @@ def main():
     (f'Scarab-{v2_n} Moving Linear(h+p+UpperFOV)', X_hp_cu_v2, X_hp_cu_te),
   ]:
     res = fit_linear_probe(Xv, Xt, y_stop, y_dec, v2_scarab, v2_obs, v2_regimes, tr_i, dv_i, moving_only=True)
-    aucs = compute_test_aucs(res['p_te'])
+    aucs = frozen_aucs(groups, res['p_te'])
     part_1b[name] = {
       'params': None,
       'cpu_latency_ms': None,
@@ -651,9 +522,8 @@ def main():
     print(f"[1B] {name:38s} | dev={res['dev_stop_auc']:.3f} | E={aucs['E_stop']:.3f}/{aucs['E_moving_stop']:.3f} S={aucs['S_stop']:.3f} C={aucs['C_slow']:.3f}", flush=True)
 
   # 1B-PyTorch 20 Hz RGB ConvNet students trained on moving clips (stop/sig_stop/slowdown/cruise/sig_move) on Apple MPS!
-  mov_v2 = np.array([r in ('stop', 'sig_stop', 'slowdown', 'cruise', 'sig_move') for r in v2_regimes])
-  tr_m = np.array([i for i in tr_i if mov_v2[i]])
-  dv_m = np.array([i for i in dv_i if mov_v2[i]])
+  tr_m = moving_rows(tr_i, v2_regimes)
+  dv_m = moving_rows(dv_i, v2_regimes)
 
   img_n_all = prep_img_narrow_tensor(tr_z['rgb_narrow'])
   img_u_all = prep_img_upper_tensor(tr_z['rgb_upper'])
@@ -722,7 +592,7 @@ def main():
     )
     p_te_ens = np.mean(p_tes, axis=0)
     a_te_ens = np.mean(a_tes, axis=0)
-    aucs = compute_test_aucs(p_te_ens)
+    aucs = frozen_aucs(groups, p_te_ens)
     part_1b[sname] = {
       'params': meta_s['params'],
       'cpu_latency_ms': round(float(np.mean(lat_list)), 2),
@@ -765,10 +635,7 @@ def main():
     'frozen_eval': frozen_eval,
     'elapsed_s': round(time.time() - t0, 2),
   }
-  OUT.mkdir(parents=True, exist_ok=True)
-  (OUT / 'student-v2-report.json').write_text(json.dumps(report, indent=2, allow_nan=False) + '\n')
-  (OUT / 'student-v2-report.md').write_text(render_markdown(report))
-  print(f'Wrote {OUT / "student-v2-report.json"} and .md in {time.time() - t0:.1f}s', flush=True)
+  suite.write('student-v2-report', report, render_markdown(report))
 
 
 if __name__ == '__main__':

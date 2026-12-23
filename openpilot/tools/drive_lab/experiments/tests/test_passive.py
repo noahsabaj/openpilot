@@ -1,9 +1,12 @@
 """Run with opendbc's isolated Python. The optional reference corpus never leaves the machine."""
 
 import bz2
+import io
 import json
 import stat
+import sys
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -13,10 +16,52 @@ import capnp
 import zstandard as zstd
 from opendbc.car.logreader import capnp_log
 
-from forester import passive
+from forester import can_audit_cli, corpus, longitudinal_safety_study, passive
 from forester.hardware import evidence, read_service
 
 CORPUS = Path("cache/forester_public")
+
+
+class ReplayedCar:
+    """Stands in for opendbc's interface: every update returns the next prepared state."""
+
+    def __init__(self, states):
+        self.states = iter(states)
+        self.CS = SimpleNamespace(
+            es_brake_msg=dict.fromkeys(("Cruise_Activated", "AEB_Status", "Brake_Pressure", "Cruise_Brake_Active"), 0),
+            es_dashstatus_msg={"PCB_Off": 0},
+            es_distance_msg={"Cruise_Throttle": 3000},
+            es_status_msg={"Cruise_RPM": 1500, "Cruise_Hold": 0},
+        )
+
+    def update(self, _):
+        return next(self.states)
+
+
+def car_state(**changed):
+    flags = ("standstill", "stockFcw", "stockAeb", "steerFaultPermanent", "steerFaultTemporary", "accFaulted")
+    base = dict.fromkeys(flags, False) | {
+        "canValid": True,
+        "stockLkas": True,
+        "cruiseState": SimpleNamespace(enabled=True),
+        "vEgo": 20.0,
+        "aEgo": 0.0,
+        "steeringAngleDeg": 0.0,
+    }
+    return SimpleNamespace(**base | changed)
+
+
+def can_events(addresses):
+    """One CAN event every 10 ms, holding a single bus-0 frame."""
+    return [
+        SimpleNamespace(
+            which=lambda: "can",
+            valid=True,
+            logMonoTime=(i + 1) * 10_000_000,
+            can=[SimpleNamespace(address=address, dat=bytes(8), src=0)],
+        )
+        for i, address in enumerate(addresses)
+    ]
 
 
 class PassiveTests(unittest.TestCase):
@@ -62,6 +107,68 @@ class PassiveTests(unittest.TestCase):
         p.write_bytes(self.sample)
         with self.assertRaisesRegex(ValueError, "car parameters"):
             passive.validated(p)
+
+    def test_steering_rate_uses_only_new_angles(self):
+        # A 10 deg/s ramp in Steering_2 at 50 Hz, seen through 100 Hz updates that repeat each angle.
+        states = [car_state(steeringAngleDeg=(i // 2) * 0.2) for i in range(400)]
+        for i in range(200, 204):
+            states[i] = car_state(canValid=False)
+        log = can_events([0x11A if i % 2 == 0 else 0x119 for i in range(400)])
+        with patch.object(can_audit_cli, "validated", return_value=(ReplayedCar(states), log, {})):
+            row = can_audit_cli._audit_one((0, None, True))
+        self.assertEqual(len(row["rates"]), 99 + 97)
+        for rate in row["rates"]:
+            self.assertAlmostEqual(rate, 10.0, places=6)
+
+    def test_cruise_study_uses_the_filtered_acceleration(self):
+        states = [car_state(vEgo=20 + (i // 2) * 0.02, aEgo=0.25) for i in range(100)]
+        log = can_events([0x13A] * 100)
+        with patch.object(longitudinal_safety_study, "validated", return_value=(ReplayedCar(states), log, {})):
+            _, rows = longitudinal_safety_study._analyze_segment((0, None))
+        self.assertEqual(rows["20-25"]["accel_on_gas"], [0.25] * 20)
+
+    def test_workspace_root_from_link_and_source(self):
+        linked = Path(corpus.__file__).absolute()
+        workspace = next(p for p in linked.parents if (p / "opendbc-forester").is_dir())
+        for launched in (workspace / "forester/corpus.py", linked.resolve()):
+            with patch.object(corpus, "__file__", str(launched)):
+                self.assertEqual(corpus.workspace_root(), workspace)
+                with self.assertRaisesRegex(corpus.Rejected, "outside the browser viewer"):
+                    corpus.outside_viewer(workspace / "../../outputs/Drive-Lab/private.json")
+                corpus.outside_viewer(self.root / "private.json")
+        with patch.object(corpus, "__file__", str(self.root / "corpus.py")):
+            with self.assertRaisesRegex(SystemExit, "Workspace not found"):
+                corpus.workspace_root()
+
+    def _refused(self, *args):
+        err = io.StringIO()
+        with patch.object(sys, "argv", ["passive", *map(str, args)]), redirect_stderr(err):
+            with self.assertRaises(SystemExit) as stopped:
+                passive.main()
+        self.assertEqual(stopped.exception.code, 2)
+        return err.getvalue()
+
+    def test_rejection_reason_is_shown_without_recorded_data(self):
+        p = self.root / "short.rlog"
+        p.write_bytes(b"x")
+        self.assertEqual(self._refused("--forester-rlog", p), "Rejected: truncated log.\n")
+        with patch.object(passive, "process", side_effect=KeyError("private detail")):
+            text = self._refused("--forester-rlog", p)
+        self.assertIn("(KeyError)", text)
+        self.assertNotIn("private detail", text)
+
+    def test_existing_output_is_refused_before_processing(self):
+        p = self.root / "record.rlog"
+        p.write_bytes(self.sample)
+        out = self.root / "local-audit-report.md"
+        out.write_text("earlier report")
+        with patch.object(passive, "process", side_effect=AssertionError("processed")):
+            self.assertIn("output already exists", self._refused("--forester-rlog", p, "--out", out))
+        argv = ["can_audit_cli", str(p), "--out", str(self.root)]
+        with patch.object(sys, "argv", argv), patch.object(can_audit_cli, "ProcessPoolExecutor", side_effect=AssertionError):
+            with self.assertRaisesRegex(corpus.Rejected, "output already exists"):
+                can_audit_cli.main()
+        self.assertEqual(out.read_text(), "earlier report")
 
     def test_extra_audit_private_file(self):
         from forester.can_audit_cli import write_result

@@ -8,18 +8,14 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-import sys
 import time
 
 import numpy as np
 
-ADV = Path(__file__).resolve().parents[1]
-if str(ADV) not in sys.path:
-  sys.path.insert(0, str(ADV))
-
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.tools.trajectory_lab.compare import xy
 
+from study import suite
 from study.extract_v2 import PROBE_V2, run_springbok_features, springbok_session
 
 
@@ -35,20 +31,14 @@ def main():
   net = springbok_session(weights)
   parser = Parser()
 
-  specs = [
-    ('C', ADV / 'bench/results/trajectories.json', ADV / 'bench/task/sealed'),
-    ('E', ADV / 'study/results/trajectories.json', ADV / 'study/task/sealed'),
-    ('S', ADV / 'study/signals/results/trajectories.json', ADV / 'study/signals/task/sealed'),
-  ]
   rows = []
   arrs = {'sp_hidden': [], 'sp_parsed': [], 'sp_xy': []}
   max_diff = 0.0
   t0 = time.time()
-  for code, traj_p, sealed_dir in specs:
-    trajs = json.loads(traj_p.read_text())
-    for item in trajs:
+  for code in suite.FOLDERS:
+    for item in suite.trajectories(code):
       cid = item['case']
-      pairs = np.load(sealed_dir / f'{cid}.npy', allow_pickle=False, mmap_mode='r')
+      pairs = np.load(suite.sealed(cid), allow_pickle=False, mmap_mode='r')
       sf = run_springbok_features(net, parser, pairs)
       stored = xy(item['forecasts']['Springbok'])
       diff = float(np.max(np.abs(sf['sp_xy'] - stored)))

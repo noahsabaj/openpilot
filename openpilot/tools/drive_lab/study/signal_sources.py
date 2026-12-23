@@ -1,6 +1,6 @@
 """Secondary paired-action screen, records distinct from both previous tests."""
-from data import *
-import json,numpy as np
+from data import STUDY,listing,pool
+import json,re,numpy as np
 import pyarrow.feather as ft
 
 def groups(path):
@@ -30,5 +30,5 @@ def main():
  poses=pool([r+'city_SE3_egovehicle.feather'for r in logs],n=4)
  d={rec:groups(path)for path,rec in zip(poses,logs,strict=True)}
  print('Straight windows', {k:sum(k in x for x in d.values())for k in ['stop','move']})
- Path('eligible.json').write_text(json.dumps(d,indent=1))
+ (STUDY/'eligible.json').write_text(json.dumps(d,indent=1))
 if __name__=='__main__':main()

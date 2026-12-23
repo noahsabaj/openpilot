@@ -81,7 +81,53 @@ def make_task(root):
     (task / 'cards' / (k + '.jpg')).write_text(k)
   hashes = {k: p.digest(task / 'cards' / (k + '.jpg')) for k in ids}
   (task / 'card-manifest.json').write_text(json.dumps(hashes))
+  (task / 'sealed').mkdir()
+  (task / 'sealed/index.json').write_text(json.dumps({k: {'source': 'ROAD', 'anchor': 160} for k in ids}))
+  np.savez(task / 'sealed/ROAD.npz', t=np.arange(3.0))
   return task, hashes
+
+
+def make_entry(root, hashes):
+  entry = root / 'choice.jsonl'
+  entry.write_text(''.join(json.dumps({'case': k, 'card_sha256': h, 'xy': [[1.0, 0.0]] * 5}) + '\n' for k, h in hashes.items()))
+  return entry
+
+
+def assert_answers_covered(task, entry, receipt):
+  index, motion = task / 'sealed/index.json', task / 'sealed/ROAD.npz'
+  for path, change in [(index, index.read_bytes().replace(b'160', b'540')), (motion, motion.read_bytes() + b' ')]:
+    original = path.read_bytes()
+    assert change != original
+    path.write_bytes(change)
+    with pytest.raises(ValueError, match='changed'):
+      c.verify(task, entry, receipt)
+    path.write_bytes(original)
+  c.verify(task, entry, receipt)
+
+
+def test_receipt_covers_the_answers(tmp_path):
+  task, hashes = make_task(tmp_path)
+  entry, receipt = make_entry(tmp_path, hashes), tmp_path / 'receipt.json'
+  c.freeze(task, entry, receipt)
+  assert_answers_covered(task, entry, receipt)
+  with pytest.raises(ValueError, match='already'):
+    c.append_answers(task, entry, receipt)
+
+
+def test_addendum_covers_an_older_receipt(tmp_path):
+  task, hashes = make_task(tmp_path)
+  entry, receipt = make_entry(tmp_path, hashes), tmp_path / 'receipt.json'
+  receipt.write_text(json.dumps(c.build_lock(task, entry)))
+  before = receipt.read_bytes()
+  c.verify(task, entry, receipt)
+  c.append_answers(task, entry, receipt)
+  assert receipt.read_bytes() == before
+  assert_answers_covered(task, entry, receipt)
+  with pytest.raises(FileExistsError):
+    c.append_answers(task, entry, receipt)
+  receipt.write_bytes(before + b' ')
+  with pytest.raises(ValueError, match='another receipt'):
+    c.verify(task, entry, receipt)
 
 
 def test_external_csv_and_seal(tmp_path):

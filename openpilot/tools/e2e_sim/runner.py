@@ -6,12 +6,13 @@ import argparse
 import json
 import math
 from pathlib import Path
-import shutil
 import subprocess
 import time
 
 import cv2
 import numpy as np
+
+from openpilot.tools.surround_lab.video import video_writer
 
 from .metrics import render_markdown, summarize_results
 from .policies import make_policy
@@ -101,43 +102,16 @@ def _compose_frame(obs: dict, action, title: str) -> np.ndarray:
 def _write_mp4_h264(frames_bgr: list[np.ndarray], out_path: Path, fps: int = 20) -> None:
   out_path.parent.mkdir(parents=True, exist_ok=True)
   h, w = frames_bgr[0].shape[:2]
-  ffmpeg = shutil.which('ffmpeg')
-  if ffmpeg is not None:
-    cmd = [
-      ffmpeg,
-      '-y',
-      '-f',
-      'rawvideo',
-      '-vcodec',
-      'rawvideo',
-      '-pix_fmt',
-      'bgr24',
-      '-s',
-      f'{w}x{h}',
-      '-r',
-      str(fps),
-      '-i',
-      '-',
-      '-c:v',
-      'libx264',
-      '-pix_fmt',
-      'yuv420p',
-      '-movflags',
-      '+faststart',
-      '-crf',
-      '23',
-      str(out_path),
-    ]
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    assert proc.stdin is not None
-    for f in frames_bgr:
-      proc.stdin.write(f.tobytes())
-    proc.stdin.close()
-    proc.wait(timeout=120)
-    if proc.returncode == 0:
-      return
-  fourcc = cv2.VideoWriter_fourcc(*'mp4v')
-  vw = cv2.VideoWriter(str(out_path), fourcc, float(fps), (w, h))
+  try:
+    with video_writer(out_path, fps=fps, size=(w, h), pix_fmt='bgr24', crf=23, preset='medium') as pipe:
+      for f in frames_bgr:
+        pipe.write(f.tobytes())
+    return
+  except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+    print(f'{exc}\nFalling back to the OpenCV encoder for {out_path}', flush=True)
+  vw = cv2.VideoWriter(str(out_path), cv2.VideoWriter_fourcc(*'mp4v'), float(fps), (w, h))
+  if not vw.isOpened():
+    raise RuntimeError(f'could not encode {out_path}')
   for f in frames_bgr:
     vw.write(f)
   vw.release()
@@ -193,11 +167,9 @@ def run_episode(policy, spec: ScenarioSpec, *, record_frames: bool = False) -> t
 
 def main():
   p = argparse.ArgumentParser(description=__doc__)
-  p.add_argument('--suite', default='eval25')
   p.add_argument('--policies', default='oracle,stock_scarab,hybrid_v1')
   p.add_argument('--out', type=Path, required=True)
   p.add_argument('--record-demo', type=Path, default=None)
-  p.add_argument('--headless', action='store_true')
   args = p.parse_args()
 
   specs = build_eval25()

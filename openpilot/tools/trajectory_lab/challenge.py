@@ -1,11 +1,10 @@
 """Freeze and score an open-loop, labeled Argoverse 2 challenge without a vehicle."""
 
 import argparse
-import csv
 import json
 from pathlib import Path
 import numpy as np
-from .compare import BASELINE, MODELS, forecast, metrics, read_entry, session, summarize, validate_manifest, xy
+from .compare import BASELINE, MODELS, metrics, read_entry, run_models, summarize, validate_manifest, write_report, xy
 from .events import Scene
 from .packets import check, digest
 
@@ -48,17 +47,7 @@ def verify(root, entry, receipt, *, seal=False):
 def run(root, weights, results, entry, receipt, threads):
   guesses = verify(root, entry, receipt)
   results.mkdir(parents=True, exist_ok=True)
-  for name in MODELS:
-    net = session(weights, name, threads)
-    votes = {}
-    for i, k in enumerate(sorted(guesses)):
-      p = root / 'task' / 'sealed' / (k + '.npy')
-      votes[k] = forecast(net, np.load(p, allow_pickle=False, mmap_mode='r')).tolist()
-      if (i + 1) % 5 == 0:
-        print(name, i + 1, 'events', flush=True)
-    with (results / (name + '.json')).open('w') as f:
-      json.dump(votes, f, indent=2, allow_nan=False)
-    del net
+  run_models(weights, {k: root / 'task/sealed' / (k + '.npy') for k in guesses}, results, threads)
 
 
 def signal_tests(path, observed, actors):
@@ -162,10 +151,6 @@ def evaluate(root, out, entry, receipt, labels, raw=None):
         'recorded_overlap': actors.overlaps(truth),
       }
     )
-  with (out / 'cases.csv').open('w', newline='') as f:
-    w = csv.DictWriter(f, list(rows[0]))
-    w.writeheader()
-    w.writerows(rows)
   scores = {}
   sections = (
     ('stop', 'move', 'red_light', 'green_approach') if signal_set else ('stop', 'depart', 'conflict', 'control', 'red_light', 'stopped_car', 'green_light')
@@ -179,8 +164,7 @@ def evaluate(root, out, entry, receipt, labels, raw=None):
         scores[field][name].update(summarize(subset))
         for k in ('predicted_still', 'stop', 'stop_3m', 'stop_7m', 'depart', 'clear', 'progress', 'clear_and_progress', 'narrow_clear', 'wide_clear'):
           scores[field][name][k] = sum(row[k] for row in subset)
-  for filename, values in [('trajectories', details), ('scores', scores)]:
-    (out / (filename + '.json')).write_text(json.dumps(values, indent=2, allow_nan=False) + '\n')
+  write_report(out, rows, details, scores)
 
 
 if __name__ == '__main__':

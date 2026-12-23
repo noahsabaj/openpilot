@@ -1,4 +1,4 @@
-"""Extract frozen Springbok (16,384-d hidden + 64-d parsed + plan) for a stratified 120-clip
+"""Extract frozen Springbok (16,384-d hidden + 64-d parsed + plan) for a stratified 125-clip
 disjoint training subset from `train_v2_meta.json`, reusing any clips already in `train_springbok.npz`.
 
 Uses 2 non-contending workers (1 CoreML + 1 CPU 6-thread) for ~5.0 s/clip effective throughput.
@@ -17,7 +17,7 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 
-ADV = Path(__file__).resolve().parents[1]
+ADV = Path(__file__).absolute().parents[1]
 if str(ADV) not in sys.path:
   sys.path.insert(0, str(ADV))
 

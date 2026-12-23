@@ -1,5 +1,5 @@
 """Colored point lights are only a sampling heuristic. Reject ambiguous lights on manual review."""
-from data import *
+from data import DATA,STUDY,pool
 import json, numpy as np,cv2
 from openpilot.tools.trajectory_lab.events import Scene
 from openpilot.tools.trajectory_lab.challenge import check_lead
@@ -47,7 +47,7 @@ def valid_scene(item):
   except (StopIteration,ValueError):return False
  return True
 if __name__=='__main__':
- records=json.loads(Path('signal_candidates.json').read_text())
+ records=json.loads((STUDY/'signal_candidates.json').read_text())
  for item in records:
   img=cv2.imread(str(DATA/item['path']))
   item['score']=light_score(img,item['group']=='stop')
@@ -64,7 +64,7 @@ if __name__=='__main__':
   print('Qualified',bucket,len(candidate),'strong cues',sum(1 for r in candidate if r['score']>4.1))
   chosen+=candidate[:16]
  np.random.default_rng(42013).shuffle(chosen)
- Path('signals').mkdir(exist_ok=True)
+ (STUDY/'signals').mkdir(exist_ok=True)
  plan={f'S{i+1:02d}':r for i,r in enumerate(chosen)}
- Path('signals/selection.json').write_text(json.dumps(plan,indent=1)+'\n')
+ (STUDY/'signals/selection.json').write_text(json.dumps(plan,indent=1)+'\n')
  print('chosen',len(chosen))

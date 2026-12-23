@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 import argparse
-import json
 import csv
+from datetime import date
+import json
 import re
 from pathlib import Path
 import numpy as np
@@ -74,31 +75,66 @@ def read_entry(p, manifest):
   return rows
 
 
-def freeze(sheets, response, receipt):
-  manifest = validate_manifest(json.loads((sheets / 'card-manifest.json').read_text()))
-  check(len(manifest) > 0 and all(digest(sheets / 'cards' / (k + '.jpg')) == v for k, v in manifest.items()), 'card changed')
-  read_entry(response, manifest)
-  data = {
+def answers(sheets):
+  """Digests of the case index and the recorded motion it is scored against."""
+  index = sheets / 'sealed/index.json'
+  sources = sorted({item['source'] for item in json.loads(index.read_text()).values()})
+  return {'index': digest(index), 'references': {name: digest(sheets / 'sealed' / (name + '.npz')) for name in sources}}
+
+
+def build_lock(sheets, response):
+  return {
     'submission': digest(response),
     'cards': digest(sheets / 'card-manifest.json'),
     'protocol': digest(Path(__file__).with_name('protocol.json')),
-    'cases': len(manifest),
+    'cases': len(json.loads((sheets / 'card-manifest.json').read_text())),
   }
-  with receipt.open('x') as f:
+
+
+def read_sealed(sheets, response):
+  manifest = validate_manifest(json.loads((sheets / 'card-manifest.json').read_text()))
+  for k, h in manifest.items():
+    check(digest(sheets / 'cards' / (k + '.jpg')) == h, 'modified card')
+  return read_entry(response, manifest)
+
+
+def write_once(path, data):
+  with path.open('x') as f:
     json.dump(data, f, indent=2)
     f.write('\n')
   return data
 
 
+def freeze(sheets, response, receipt):
+  read_sealed(sheets, response)
+  return write_once(receipt, {**build_lock(sheets, response), **answers(sheets)})
+
+
+def addendum_path(receipt):
+  return receipt.with_name(receipt.stem + '-addendum.json')
+
+
 def verify(sheets, response, receipt):
   lock = json.loads(receipt.read_text())
-  check(digest(response) == lock['submission'] and digest(sheets / 'card-manifest.json') == lock['cards'], 'changed submission')
-  check(digest(Path(__file__).with_name('protocol.json')) == lock['protocol'], 'changed protocol')
-  manifest = validate_manifest(json.loads((sheets / 'card-manifest.json').read_text()))
-  check(lock['cases'] == len(manifest), 'changed case count')
-  for k, h in manifest.items():
-    check(digest(sheets / 'cards' / (k + '.jpg')) == h, 'modified card')
-  return read_entry(response, manifest)
+  for k, value in build_lock(sheets, response).items():
+    check(lock[k] == value, 'changed ' + k)
+  # The first receipt did not cover the answers. A dated addendum beside it does.
+  extra = addendum_path(receipt)
+  if 'index' not in lock and extra.is_file():
+    lock = json.loads(extra.read_text())
+    check(lock['receipt'] == digest(receipt), 'addendum belongs to another receipt')
+  if 'index' in lock:
+    check(lock['index'] == digest(sheets / 'sealed/index.json'), 'changed case index')
+    check(lock['references'] == answers(sheets)['references'], 'changed motion reference')
+  return read_sealed(sheets, response)
+
+
+def append_answers(sheets, response, receipt):
+  """Cover the answers of an older receipt from today on. The receipt itself stays as it is."""
+  verify(sheets, response, receipt)
+  check('index' not in json.loads(receipt.read_text()), 'the receipt already covers the answers')
+  note = 'Recorded after scoring, not at sealing. It shows changes to the answers from this date on only.'
+  return write_once(addendum_path(receipt), {'receipt': digest(receipt), 'recorded': date.today().isoformat(), 'note': note, **answers(sheets)})
 
 
 def session(weights, name, threads=6):
@@ -182,6 +218,28 @@ def paired(rows, a, b, draws=10000):
   }
 
 
+def run_models(weights, cases, out, threads=6):
+  """Forecast every case with each network. `cases` maps a case code to its .npy file."""
+  for name in MODELS:
+    net = session(weights, name, threads)
+    results = {}
+    for i, (code, p) in enumerate(sorted(cases.items())):
+      results[code] = forecast(net, np.load(p, mmap_mode='r', allow_pickle=False)).tolist()
+      if (i + 1) % 4 == 0:
+        print(name, i + 1, 'cases', flush=True)
+    (out / (name + '.json')).write_text(json.dumps(results, indent=2, allow_nan=False) + '\n')
+    del net
+
+
+def write_report(out, rows, details, scores):
+  with (out / 'cases.csv').open('w', newline='') as f:
+    writer = csv.DictWriter(f, list(rows[0]))
+    writer.writeheader()
+    writer.writerows(rows)
+  for name, content in [('scores', scores), ('trajectories', details)]:
+    (out / (name + '.json')).write_text(json.dumps(content, indent=2, allow_nan=False) + '\n')
+
+
 def export(task, out, external, chat_name):
   idx = json.loads((task / 'sealed/index.json').read_text())
   rows = []
@@ -202,10 +260,6 @@ def export(task, out, external, chat_name):
     details.append({**rec, 'card_sha256': item['card_sha256'], 'observed': truth.tolist(), 'forecasts': {n: v.tolist() for n, v in forecasts.items()}})
     for name, v in forecasts.items():
       rows.append({**rec, 'model': name, **metrics(v, truth)})
-  with (out / 'cases.csv').open('w', newline='') as f:
-    writer = csv.DictWriter(f, list(rows[0]))
-    writer.writeheader()
-    writer.writerows(rows)
   report = {}
   for panel in ('fixed', 'enriched'):
     active = [r for r in rows if r['panel'] == panel]
@@ -213,8 +267,7 @@ def export(task, out, external, chat_name):
       'metrics': {n: summarize([r for r in active if r['model'] == n]) for n in list(models) + [BASELINE]},
       'paired': [paired(active, chat_name, m) for m in MODELS] + [paired(active, *list(MODELS))],
     }
-  for fname, content in [('scores', report), ('trajectories', details)]:
-    (out / (fname + '.json')).write_text(json.dumps(content, indent=2, allow_nan=False) + '\n')
+  write_report(out, rows, details, report)
 
 
 def evaluate(task, entry, receipt, weights, out, chat_name):
@@ -222,24 +275,17 @@ def evaluate(task, entry, receipt, weights, out, chat_name):
   check(chat_name not in (*MODELS, BASELINE), 'nonunique entrant')
   index = json.loads((task / 'sealed/index.json').read_text())
   check(set(index) == set(external), 'sample mismatch')
+  cases = {code: task / 'sealed' / (code + '.npy') for code in index}
+  for code, v in index.items():
+    check(v['card_sha256'] == digest(task / 'cards' / (code + '.jpg')) and v['paired_sha256'] == digest(cases[code]), 'stimulus mismatch')
   out.mkdir(parents=True, exist_ok=True)
-  for name in MODELS:
-    s = session(weights, name)
-    results = {}
-    for i, (code, v) in enumerate(sorted(index.items())):
-      p = task / 'sealed' / (code + '.npy')
-      check(v['card_sha256'] == digest(task / 'cards' / (code + '.jpg')) and v['paired_sha256'] == digest(p), 'stimulus mismatch')
-      results[code] = forecast(s, np.load(p, mmap_mode='r', allow_pickle=False)).tolist()
-      if (i + 1) % 4 == 0:
-        print(name, i + 1, 'cases', flush=True)
-    (out / (name + '.json')).write_text(json.dumps(results, indent=2) + '\n')
-    del s
+  run_models(weights, cases, out)
   export(task, out, external, chat_name)
 
 
 if __name__ == '__main__':
   a = argparse.ArgumentParser(description=__doc__)
-  a.add_argument('stage', choices=['seal', 'evaluate', 'rescore'])
+  a.add_argument('stage', choices=['seal', 'addendum', 'evaluate', 'rescore'])
   a.add_argument('task', type=Path)
   a.add_argument('entry', type=Path)
   a.add_argument('receipt', type=Path)
@@ -247,12 +293,14 @@ if __name__ == '__main__':
   a.add_argument('--weights', type=Path)
   a.add_argument('--name', default='ChatGPT session')
   args = a.parse_args()
-  if args.stage != 'seal' and args.out is None:
+  if args.stage in ('evaluate', 'rescore') and args.out is None:
     a.error('--out is required for scoring')
   if args.stage == 'evaluate' and args.weights is None:
     a.error('--weights is required for evaluation')
   if args.stage == 'seal':
     print(freeze(args.task, args.entry, args.receipt))
+  elif args.stage == 'addendum':
+    print(json.dumps(append_answers(args.task, args.entry, args.receipt), indent=2))
   elif args.stage == 'evaluate':
     evaluate(args.task, args.entry, args.receipt, args.weights, args.out, args.name)
   else:

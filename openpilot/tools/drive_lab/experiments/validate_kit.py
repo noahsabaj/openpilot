@@ -46,6 +46,15 @@ if (root/'qualification/selection.json').exists():
         design,scenes,_=read_design(root/name,choice)
         assert len(scenes)==number
     print('Restored selected checkpoint and both registered designs verified')
+if (root/'crossing-test/design.json').exists():
+    from experiments.crossing_test import design as crossing_design
+    plan,scenes,_=crossing_design()
+    assert len(scenes)==620
+    policy=load_policy(Path(plan['models']['fixed']['path']))
+    with torch.no_grad():
+        controls=policy.model(img,upper,nav,bev_tokens=torch.zeros(1,12,15),bev_mask=torch.zeros(1,12,dtype=torch.bool))
+    assert torch.isfinite(controls['accel_mps2']).all()
+    print('Restored crossing policy and its registered design verified')
 print('Verified 535 speeds, real RGB input, neural inference and the detector in the clean export')
 """
 

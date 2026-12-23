@@ -10,6 +10,7 @@ def keys(pre,folders=False):
   if folders:params['delimiter']='/'
   r=requests.get(BASE,params=params,timeout=20);r.raise_for_status()
   xml=ET.fromstring(r.content)
+  assert xml.find('{*}IsTruncated').text=='false'
   return [e.text[len(PREFIX):] for e in xml.findall('.//{*}CommonPrefixes/{*}Prefix'if folders else './/{*}Key')]
 def get(key):
   path=Path('av2')/key
@@ -19,7 +20,8 @@ def get(key):
     try:
       resp=requests.get(BASE+PREFIX+key,timeout=35);resp.raise_for_status()
       if path.suffix=='.jpg' and resp.content[:2]!=b'\xff\xd8':raise ValueError('bad jpeg')
-      path.write_bytes(resp.content);return
+      tmp=path.with_suffix('.tmp')
+      tmp.write_bytes(resp.content);tmp.replace(path);return
     except (requests.RequestException,ValueError):
       if i==3:raise
       time.sleep(i+1)

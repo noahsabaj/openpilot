@@ -1,11 +1,16 @@
 """Bench preview tests using synthetic/recorded NV12 buffers and headless displays."""
 
+from dataclasses import replace
+import threading
+import time
+
 import numpy as np
 import pytest
 
 from .inputs import Format, assignment, relay
-from .preview import Preview, Window
+from .preview import Preview, Window, lift
 from .rig import View
+from .test_lens import lens_camera
 from .test_surround import fixture
 from .transport import to_nv12
 
@@ -167,32 +172,45 @@ def test_inputs_cli_requires_rig_for_preview():
   assert '--detector requires --preview' in proc2.stderr
 
 
+def car_box(cam, x, y):
+  """Image box of a car whose near side touches the ground at (x, y)."""
+  (u, _), (bottom, top), ok = cam.project(np.array([[x, y, 0.0], [x, y, 1.6]]))
+  assert ok.all()
+  return [float(u - 4), float(top), float(u + 4), float(bottom)]
+
+
+def settle(preview, stamp):
+  deadline = time.monotonic() + 5
+  while preview.observation is None or preview.observation.stamp != stamp:
+    assert preview.failure is None and time.monotonic() < deadline
+    time.sleep(0.001)
+
+
 def test_preview_live_bev_tracker_and_sidecar_hud():
   cams = {View.FRONT: fixture(View.FRONT, 0), View.LEFT: fixture(View.LEFT, 90)}
-  # Project a ground point in the left blind spot (-2 m behind, +3.2 m left) into LEFT camera pixels.
-  pt_bs = np.array([[-2.0, 3.2, 0.0]])
-  (u_bs,), (v_bs,), ok_bs = cams[View.LEFT].project(pt_bs)
-  assert ok_bs[0]
-  # And a vehicle 8 m ahead into FRONT camera pixels.
-  pt_fr = np.array([[8.0, 0.0, 0.0]])
-  (u_fr,), (v_fr,), ok_fr = cams[View.FRONT].project(pt_fr)
-  assert ok_fr[0]
+  front, left = car_box(cams[View.FRONT], 8.0, 0.0), car_box(cams[View.LEFT], -2.0, 3.2)
 
   def fake_detector(bgr):
-    # Distinguish cameras via constant BGR color tag used in _frame().
-    if int(bgr[0, 0, 0]) == 10:
-      return [{'label': 'car', 'confidence': 0.9, 'box': [float(u_fr - 6), float(v_fr - 10), float(u_fr + 6), float(v_fr)]}]
-    return [{'label': 'car', 'confidence': 0.85, 'box': [float(u_bs - 6), float(v_bs - 10), float(u_bs + 6), float(v_bs)]}]
+    # The blue level set in _frame() identifies the camera. 200 is an empty scene.
+    blue = int(bgr[0, 0, 0])
+    return [] if blue > 150 else [{'label': 'car', 'confidence': 0.9, 'box': front if blue < 40 else left}]
 
   p_plain = Preview(cams, display=lambda img: True)
   p_bev = Preview(cams, display=lambda img: True, detector=fake_detector, bev_min_hits=2)
 
-  b1 = {View.FRONT: (1_000_000_000, _frame((10, 50, 50))), View.LEFT: (1_000_000_000, _frame((80, 50, 50)))}
-  b2 = {View.FRONT: (1_100_000_000, _frame((10, 50, 50))), View.LEFT: (1_100_000_000, _frame((80, 50, 50)))}
-  p_bev.render(b1)
-  assert len([t for t in p_bev.last_tracks if t.confirmed]) == 0
-  img_bev = p_bev.render(b2)
-  img_plain = p_plain.render(b2)
+  def batch(ms, a=10, b=80):
+    return {View.FRONT: (ms * 1_000_000, _frame((a, 50, 50))), View.LEFT: (ms * 1_000_000, _frame((b, 50, 50)))}
+
+  # A pass is drawn with the next frames after it ends.
+  p_bev.render(batch(1000))
+  assert p_bev.last_tracks == []
+  settle(p_bev, 1_000_000_000)
+  p_bev.render(batch(1100))
+  assert len(p_bev.last_tracks) == 2 and not any(t.confirmed for t in p_bev.last_tracks)
+  settle(p_bev, 1_100_000_000)
+  b3 = batch(1200)
+  img_bev = p_bev.render(b3)
+  img_plain = p_plain.render(b3)
 
   confirmed = [t for t in p_bev.last_tracks if t.confirmed]
   assert len(confirmed) == 2
@@ -201,8 +219,143 @@ def test_preview_live_bev_tracker_and_sidecar_hud():
   # Bird's-eye panel differs because live BEV tracks + HUD banner are rendered onto it.
   assert not np.array_equal(img_bev[214:616, 868:1270], img_plain[214:616, 868:1270])
 
-  # Empty batch resets live BEV state cleanly.
+  # An outage hides the result at once, and no old track or alert returns with the next frames.
+  settle(p_bev, 1_200_000_000)
   p_bev.render({})
   assert p_bev.last_tracks == [] and p_bev.last_alerts == []
+  p_bev.render(batch(601_000, 200, 200))
+  assert p_bev.last_tracks == [] and p_bev.last_alerts == []
+  settle(p_bev, 601_000_000_000)
+  p_bev.render(batch(601_100, 200, 200))
+  assert p_bev.last_tracks == [] and p_bev.last_alerts == []
+
+  # Neither does a long gap in otherwise continuous painting.
+  for ms in (602_000, 602_100):
+    p_bev.render(batch(ms))
+    settle(p_bev, ms * 1_000_000)
+  p_bev.render(batch(605_000, 200, 200))
+  assert p_bev.last_tracks == []
+  settle(p_bev, 605_000_000_000)
+  assert p_bev.observation.tracks == []
   p_plain.close()
   p_bev.close()
+  assert not p_bev.worker.is_alive()
+
+
+def test_slow_detector_never_blanks_the_picture():
+  cams = {View.FRONT: fixture(View.FRONT, 0), View.LEFT: fixture(View.LEFT, 90), View.RIGHT: fixture(View.RIGHT, -90)}
+  box = car_box(cams[View.FRONT], 8.0, 0.0)
+  now = [1_000_000_000]
+
+  def slow_detector(bgr):
+    until = now[0] + 60_000_000
+    if threading.current_thread() is threading.main_thread():
+      now[0] = until
+    while now[0] < until:
+      time.sleep(0.0002)
+    return [{'label': 'car', 'confidence': 0.9, 'box': box}] if int(bgr[0, 0, 0]) < 40 else []
+
+  p = Preview(cams, display=lambda img: True, detector=slow_detector, clock=lambda: now[0])
+  sizes, tracked = [], []
+  paint = p.render
+
+  def render(batch):
+    img = paint(batch)
+    sizes.append(len(batch))
+    tracked.append(sum(t.confirmed for t in p.last_tracks))
+    return img
+
+  p.render = render
+  for _ in range(120):
+    now[0] += 30_000_000
+    for role in cams:
+      p.offer(role, now[0], _frame((10 if role == View.FRONT else 80, 50, 50)))
+    assert p.tick(now[0])
+    time.sleep(0.002)
+  assert len(sizes) > 10 and set(sizes) == {3}
+  assert max(tracked) == 1
+  now[0] += 10_000_000_000
+  p.close()
+
+
+def test_detector_failure_reaches_the_caller():
+  def broken(bgr):
+    raise ValueError('bad model output')
+
+  p = Preview({View.FRONT: fixture(View.FRONT)}, display=lambda img: True, detector=broken)
+  p.render({View.FRONT: (1_000_000_000, _frame((10, 50, 50)))})
+  p.worker.join(5)
+  with pytest.raises(RuntimeError, match='detection stopped'):
+    p.render({View.FRONT: (1_100_000_000, _frame((10, 50, 50)))})
+  p.close()
+
+
+def test_wide_lens_boxes_keep_their_range():
+  # The same car seen through a pinhole and through a fisheye must give the same place.
+  for angle in (0.0, 40.0, 65.0, 75.0):
+    x, y = 5.0 * np.cos(np.radians(angle)), 5.0 * np.sin(np.radians(angle))
+    wide = lens_camera('fisheye', (0.05, -0.01, 0.0, 0.0), 380.0)
+    facing = lens_camera('pinhole', (), 380.0, yaw=angle)
+    found = []
+    for cam in (wide, facing):
+      (u, _), (bottom, top), ok = cam.project(np.array([[x, y, 0.0], [x, y, 1.1]]))
+      assert ok.all()
+      box = [float(u - 20), float(top), float(u + 20), float(bottom)]
+      found += lift({View.FRONT: cam}, {View.FRONT: {'detections': [{'label': 'car', 'confidence': 0.9, 'box': box}]}}, min_score=0.3)
+    assert len(found) == 2
+    np.testing.assert_allclose(found[0].point, found[1].point, atol=0.35)
+
+
+def test_late_frames_replace_an_expired_picture():
+  # At 15 fps with 45 ms of delay, the picture on screen expires before the next paint is due.
+  cam = fixture(View.FRONT, 0)
+  box = car_box(cam, 8.0, 0.0)
+  p = Preview({View.FRONT: cam}, display=lambda img: True, detector=lambda im: [{'label': 'car', 'confidence': 0.9, 'box': box}])
+  sizes, paint = [], p.render
+
+  def render(batch):
+    sizes.append(len(batch))
+    img = paint(batch)
+    if batch:
+      settle(p, batch[View.FRONT][0])
+    return img
+
+  p.render = render
+  for ms in range(1000, 3000, 5):
+    if ms % 65 == 0:
+      p.offer(View.FRONT, (ms - 45) * 1_000_000, _frame((10, 50, 50)))
+    assert p.tick(ms * 1_000_000)
+  assert len(sizes) > 15 and set(sizes) == {1}
+  assert any(t.confirmed for t in p.last_tracks)
+  assert p.tick(4_000_000_000) and sizes[-1] == 0
+  p.close()
+
+
+def test_car_cut_off_at_the_bottom_edge_is_kept():
+  wide = replace(lens_camera('fisheye', (0.05, -0.01, 0.0, 0.0), 380.0, yaw=90), view=View.LEFT)
+  for cam in (fixture(View.LEFT, 90), wide):
+    box = [cam.width * 0.3, cam.height * 0.3, cam.width * 0.7, float(cam.height)]
+    (found,) = lift({View.LEFT: cam}, {View.LEFT: {'detections': [{'label': 'car', 'confidence': 0.9, 'box': box}]}}, min_score=0.3)
+    assert abs(found.x) < 1.0 and 1.0 < found.y < 6.0
+
+
+def test_detector_failure_in_the_last_pass_is_reported(monkeypatch, tmp_path):
+  from . import detector, inputs
+
+  def broken(bgr):
+    raise ValueError('bad model output')
+
+  def one_frame(mapping, formats, seconds, *, preview, announce):
+    preview.render({View.FRONT: (1_000_000_000, _frame((10, 50, 50)))})
+    return {'FRONT': {'error': None, 'accepted': 1}}
+
+  monkeypatch.setattr(detector, 'Detector', lambda *_: broken)
+  monkeypatch.setattr(inputs, 'relay', one_frame)
+  monkeypatch.setattr(inputs, 'load_rig', lambda _: {View.FRONT: fixture(View.FRONT)})
+  monkeypatch.setattr(Preview, '_screen', lambda self, img: True)
+  for name in ('namedWindow', 'resizeWindow', 'destroyWindow'):
+    monkeypatch.setattr(f'cv2.{name}', lambda *_: None)
+  monkeypatch.setattr('cv2.currentUIFramework', lambda: 'test', raising=False)
+  monkeypatch.setattr('sys.argv', ['inputs', '--device', 'FRONT=0', '--width', '64', '--height', '48', '--rig', 'r', '--preview', '--detector', 'd'])
+  with pytest.raises(RuntimeError, match='detection stopped'):
+    inputs.main()

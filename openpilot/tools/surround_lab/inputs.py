@@ -13,7 +13,8 @@ import sys
 import threading
 import time
 import numpy as np
-from .rig import View, load_rig, require
+from .lens import load_rig
+from .rig import View, require
 from .transport import ReplayBus, Receiver, to_nv12
 
 
@@ -169,6 +170,8 @@ def main():
   finally:
     if preview is not None:
       preview.close()
+  if preview is not None:
+    preview.check()
   print(json.dumps(info, indent=2))
   return int(any(r['error'] or not r['accepted'] for r in info.values()))
 

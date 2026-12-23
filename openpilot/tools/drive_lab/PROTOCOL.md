@@ -28,6 +28,16 @@ The primary effect is the seven-camera pass percentage minus the simulator-refer
 
 The registration hashes cover local JSON files with timestamps, source hashes, candidate name and full synthetic scene specifications. Reusing the generation seed with the same source and dependencies reproduces the test parameters. A fresh timestamp changes the hash of a newly created file.
 
+## Notes added after the study
+
+These notes change no registered text, design or score.
+
+**2026-12-23, signals.** Most lights turn green before the car can arrive. A reference driver that ignores lights and all other vehicles passes 18 of the 20 signal cases here (all but `test-1-007` and `test-1-019`) and all 5 in the legacy replay. The signal rows are therefore not evidence of obeying a red light.
+
+**2026-12-23, cross traffic.** Scripted cross vehicles start on a timer and clear the junction before the car comes near. In the recorded simulator-track and seven-camera runs, the last one was gone before the car had driven 80 m in all 36 test cases and all 8 legacy cases that have cross traffic. The same reference driver passes all 20 test stop-sign cases and all 5 legacy ones. The family described above as "stop signs and cross traffic" measures stopping at the line. It is not evidence of yielding.
+
+A later suite should time red lights and cross vehicles from the car's arrival, and should be registered only if this reference driver fails a stated share of the cases.
+
 ## Source fingerprints
 
 - `e2e_planner/causal.py` — `930a47c99342664821387ab6fa18308d65c1a618d53b4baf5f119bb3845ab8b7`

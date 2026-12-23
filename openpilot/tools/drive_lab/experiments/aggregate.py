@@ -11,6 +11,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 import numpy as np
+from openpilot.tools.surround_lab.rig import require
 from scipy.stats import binomtest
 
 from e2e_planner.causal import checksum
@@ -26,17 +27,18 @@ TITLES = {
 LABELS = {
     "highway_curve": "Highway bends",
     "signal_intersection": "Signalized junctions",
-    "stop_yield_cross": "Stops with crossing traffic",
+    "stop_yield_cross": "Stop signs (cross traffic clears first)",
     "urban_route_turns": "Turns",
     "cutin_stopped_lead": "Stopped leads and cut-ins",
     "pedestrian_crossing": "Pedestrians",
     "bending_lead": "Braking lead on a curve",
 }
-
-
-def require(ok, reason):
-    if not ok:
-        raise ValueError(reason)
+# Registered designs checked on 2026-12-23 without rendering: (passes, cases) for a driver that sees no lights and no vehicles.
+BLIND_DRIVER = {
+    "de075a2ab7d7e0b0dbf893dbfe88ded073c169314c7f165e2b21030d1998a7cf": dict(signals=(18, 20), stops=(20, 20)),
+    "190f1121e737669b9d85222ab4ec094fe0bf939c5202e1e74f27b1de17b7eae4": dict(signals=(5, 5), stops=(5, 5)),
+}
+STRAIGHT_TURN = "190f1121e737669b9d85222ab4ec094fe0bf939c5202e1e74f27b1de17b7eae4"
 
 
 def read(path):
@@ -255,6 +257,17 @@ def markdown(report):
                 + " | ".join(f"{x['full_pass']}/{x['n']}" for x in by_arm.values())
                 + " |"
             )
+        if key == "by_family" and (blind := BLIND_DRIVER.get(report["design_sha256"])):
+            lines.extend(
+                [
+                    "",
+                    f"Note of 2026-12-23. A reference driver that ignores lights and other vehicles passed {blind['signals'][0]} of {blind['signals'][1]} signal cases "
+                    f"and {blind['stops'][0]} of {blind['stops'][1]} stop-sign cases. Most lights turn green, and all scripted cross traffic clears, before the car arrives. "
+                    "These rows say little about obeying a red light and nothing about yielding to cross traffic.",
+                ]
+            )
+            if report["design_sha256"] == STRAIGHT_TURN:
+                lines.append("T04 is counted as a turn, but its map has no left branch and the route goes straight. The family has four real turns.")
     p = report["pairing"]
     lines.extend(
         [

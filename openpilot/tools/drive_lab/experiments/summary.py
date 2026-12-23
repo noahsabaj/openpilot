@@ -2,17 +2,74 @@
 
 from pathlib import Path
 
+from e2e_planner.causal import checksum
+
 from .aggregate import LABELS, TITLES, read, require
 from .selection_report import outcome
 
 LAB = Path("../../outputs/Drive-Lab")
 R = LAB / "results"
+RUN = Path("experiments/run")
+
+
+def check_narrative(results, old):
+    """Stop when a fixed sentence of the guide no longer describes the results."""
+    sim, rows, pairs = results["overall"], results["rows"], results["pairs"]
+    cameras = ("front", "forward", "seven")
+    case = {arm: {row["scenario_id"]: row for row in rows[arm]} for arm in rows}
+    require(sim["seven"]["red_light_run"] == sim["seven"]["off_road"] == 0, "red crossings or route departures were recorded")
+    require(pairs["seven_minus_forward"]["delta_pp"] <= 0, "extra views improved the pass rate")
+
+    # The stop that separated seven cameras from three.
+    require(
+        pairs["seven_minus_forward"]["lost"] == ["test-2-006"] and not pairs["seven_minus_forward"]["gained"],
+        "different cases separate seven cameras from three",
+    )
+    require(not any(sum(case[arm]["test-2-006"]["detections"].values()) for arm in cameras), "the stop had detections")
+    stop = case["seven"]["test-2-006"]
+    require(stop["stop_sign_miss"] and stop["checks"]["max_hold_ticks"] == 8, "the stop was not two ticks short of ten")
+
+    # The pedestrian collision.
+    hits = {arm: [row for row in rows[arm] if row["collision"]] for arm in ("sim", *cameras)}
+    require(
+        not hits["sim"] and all([row["scenario_id"] for row in hits[arm]] == ["test-5-014"] for arm in cameras),
+        "the cameras did not share one collision",
+    )
+    hit = case["seven"]["test-5-014"]
+    require(hit["family"] == "pedestrian_crossing" and hit["steps"] == 132, "the collision was not at 6.6 seconds")
+    trace = RUN / "holdout/traces/test-5-014_seven.json"
+    require(checksum(trace) == hit["trace_sha256"], "changed action trace")
+    trace = read(trace)
+    samples = [dict(zip(trace["columns"], row, strict=True)) for row in trace["samples"]]
+    require(next((s["tick"] for s in samples if s["tracks"]), None) == 84, "the first confirmed track was not at 4.2 seconds")
+    require(
+        hit["first_brake_tick"] is None and min(s["model_accel"] for s in samples) >= -1, "the planner braked for the pedestrian"
+    )
+
+    # Turns. The design draws exposure either below 0.85 or above 0.92.
+    exposure = {s["scenario_id"]: s["exposure"] for s in read(R / "sim/holdout/design.json")["scenes"]}
+    late = [row for row in rows["seven"] if row["timeout"]]
+    require(
+        len(late) == 5 and all(row["family"] == "urban_route_turns" and exposure[row["scenario_id"]] <= 0.85 for row in late),
+        "the timeouts were not five dim turns",
+    )
+
+    # The original scenarios.
+    require(
+        old["overall"]["sim"]["full_pass"] == old["overall"]["seven"]["full_pass"], "the inputs differ on the original replay"
+    )
+    highway = [row for arm in ("sim", "seven") for row in old["rows"][arm] if row["scenario_id"] in ("H00", "H01")]
+    require(len(highway) == 4 and all(row["full_pass"] for row in highway), "a highway case failed")
+    prior = read(RUN / "screen/road_r2/legacy/episodes/H01_seven.json")
+    require(results["checkpoint"] == prior["policy"] + ".pt", "H01 was replayed earlier with another checkpoint")
+    require(prior["timeout"] and round(prior["route_completion_pct"], 1) == 98.7, "H01 had no earlier timeout")
 
 
 def main():
     results = read(R / "sim/holdout/results.json")
     old = read(R / "sim/legacy/results.json")
     require(results["split"] == "test" and results["cases"] == 140 and results["episodes"] == 560, "incomplete benchmark")
+    check_narrative(results, old)
     sim = results["overall"]
     seven = sim["seven"]
     ref = sim["sim"]
@@ -26,8 +83,15 @@ def main():
     vehicle = read(R / "forester/passive-corpus.json")
     depth = read(R / "surround/depth/test_continuous.json")["metrics"]
     angles = read(R / "surround/depth/sectors.json")["sectors"]
-    counts = read(R / "provenance/checks.json")
+    tests = R / "provenance/checks.json"
     captures = read(R / "provenance/snapshot.json")
+    recorded, record = "", ""
+    # A dated record kept by hand. No command writes it.
+    if tests.exists():
+        counts = read(tests)
+        require(counts["failures"] == 0, "the recorded software checks had failures")
+        recorded = f"The software checks recorded {counts['passed']} passes and {counts['skipped']} skips with no failures. The skipped checks were in host safety tests. "
+        record = " · [Test record](results/provenance/checks.json)"
     worst = min(results["by_family"], key=lambda k: results["by_family"][k]["seven"]["pass_pct"])
     group = results["by_family"][worst]["seven"]
     lines = [
@@ -132,10 +196,11 @@ def main():
         "",
         "## Reproduction",
         "",
-        f"The software checks recorded {counts['passed']} passes and {counts['skipped']} skips with no failures. The skipped checks were in host safety tests. "
-        "The private model kit is outside the local website. Raw owner recordings are excluded from both the kit and the repository.",
+        recorded
+        + "The private model kit is outside the local website. Raw owner recordings are excluded from both the kit and the repository.",
         "",
-        "[Registered protocol](https://github.com/noahsabaj/openpilot/blob/2e156f4f6c2bb05b3bcec9f09cd8e64d68aadd7d/openpilot/tools/drive_lab/PROTOCOL.md) · [Test record](results/provenance/checks.json)",
+        "[Registered protocol](https://github.com/noahsabaj/openpilot/blob/2e156f4f6c2bb05b3bcec9f09cd8e64d68aadd7d/openpilot/tools/drive_lab/PROTOCOL.md)"
+        + record,
         "",
         "[Research source and commands](https://github.com/noahsabaj/openpilot/tree/research/offline-trajectory-lab/openpilot/tools/drive_lab) · [Integrity checks](results/provenance/release.json) · [Third-party credits](results/sources.txt)",
         "",

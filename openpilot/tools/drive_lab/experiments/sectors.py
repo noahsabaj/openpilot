@@ -13,10 +13,18 @@ from openpilot.tools.surround_lab.rig import load_rig, require
 
 from .depth_bench import AV2_GROUND_Z, layout, read, version
 
+# Meters from the car center: how far behind and ahead, then the distance to either side.
+NEAR_X = (-8, 2.5)
+NEAR_Y = (1.6, 5.5)
+
 
 def sector(x, y):
     angle = math.degrees(math.atan2(y, x))
     return "front" if abs(angle) <= 60.0 else ("rear" if abs(angle) >= 120.0 else ("left" if angle > 0.0 else "right"))
+
+
+def near_side(x, y):
+    return NEAR_X[0] <= x <= NEAR_X[1] and NEAR_Y[0] <= abs(y) <= NEAR_Y[1]
 
 
 def analyze():
@@ -45,7 +53,7 @@ def analyze():
                     detected = {i for i, _, _ in _match_points(points, pred, gate)}
                     for i, (x, y) in enumerate(points):
                         zones = [sector(x, y), "all"]
-                        if -8 <= x <= 2.5 and 1.6 <= abs(y) <= 5.5:
+                        if near_side(x, y):
                             zones.append("near_side")
                         for zone in zones:
                             counters[zone][name] += int(i in detected)
@@ -97,7 +105,8 @@ def analyze():
     lines.extend(
         [
             "",
-            "Front and rear each span 120°. Each side spans 60°. The near-side subset overlaps the sectors and includes centers from 8 m behind to 2.5 m ahead, 1.6–5.5 m from the centerline. "
+            "Front and rear each span 120°. Each side spans 60°. The near-side subset overlaps the sectors and includes centers "
+            f"from {-NEAR_X[0]} m behind to {NEAR_X[1]} m ahead, {NEAR_Y[0]}–{NEAR_Y[1]} m from the centerline. "
             "A box can move between sectors during replay. Results count repeated observations. Camera coverage cannot establish that a particular vehicle supplies live feeds.",
             "",
             "[Per-view counts and recording-level intervals](sectors.json) · [Main depth analysis](report.md)",

@@ -11,6 +11,8 @@ import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
 
+from openpilot.tools.surround_lab.rig import require
+
 from e2e_planner.causal import checksum
 
 RUN = Path("experiments/run")
@@ -39,6 +41,14 @@ EXTRAS = (
     "camera-training/camera_adapted.json",
     "camera-training/scenes.json",
 )
+# Added in schema 2. Kits made before it stay valid.
+CROSSINGS = (
+    "crossing-models/c2.pt",
+    "crossing-models/c2.json",
+    "crossing-test/design.json",
+    "crossing-test/results.json",
+)
+SCHEMA = 2
 LICENSE = (
     "Local research only. Includes a YOLOX-S detector from the upstream 0.1.1rc0 ONNX release, "
     "https://github.com/Megvii-BaseDetection/YOLOX. AV2 and derived material by Argo AI, LLC, CC BY-NC-SA 4.0. "
@@ -47,55 +57,55 @@ LICENSE = (
 )
 
 
-def wanted(full):
+def wanted(full, schema=SCHEMA):
     files = [MODEL_DIR / n for n in HEADS]
     files += [Path(f) for f in CACHE] + [Path("view/detection/yolox_s.onnx"), RUN / "road/train.json"]
     if full:
         files += [RUN / f"road/road_r{i}.{suffix}" for i in range(4) for suffix in ("pt", "json")]
-        files += [RUN / name for name in EXTRAS]
+        files += [RUN / name for name in EXTRAS + (CROSSINGS if schema >= 2 else ())]
     return sorted(files)
-
-
-def check(test, reason):
-    if not test:
-        raise ValueError(reason)
 
 
 def metadata(z):
     entries = z.infolist()
     names = [f.filename for f in entries]
-    check(len(names) == len(set(names)) and len(names) <= 40 and names.count("KIT.json") == 1, "invalid file list")
-    check(all(0 < x.file_size < 130 * 1024**2 for x in entries), "invalid member size")
-    check(z.getinfo("KIT.json").file_size < 64000, "invalid manifest size")
+    require(len(names) == len(set(names)) and len(names) <= 40 and names.count("KIT.json") == 1, "invalid file list")
+    require(all(0 < x.file_size < 130 * 1024**2 for x in entries), "invalid member size")
+    require(z.getinfo("KIT.json").file_size < 64000, "invalid manifest size")
     info = json.loads(z.read("KIT.json"))
-    check(info["schema"] == 1 and info["variant"] in ("training", "complete"), "invalid manifest")
-    expected = {p.as_posix() for p in wanted(info["variant"] == "complete")}
-    check(set(info["files"]) == expected and set(names) == expected | {"KIT.json"}, "unexpected entry")
+    require(info["schema"] in range(1, SCHEMA + 1) and info["variant"] in ("training", "complete"), "invalid manifest")
+    expected = {p.as_posix() for p in wanted(info["variant"] == "complete", info["schema"])}
+    require(set(info["files"]) == expected and set(names) == expected | {"KIT.json"}, "unexpected entry")
     for item, sha in info["files"].items():
-        check(re.fullmatch("[0-9a-f]{64}", sha) and ".." not in PurePosixPath(item).parts, "invalid entry")
+        require(re.fullmatch("[0-9a-f]{64}", sha) and ".." not in PurePosixPath(item).parts, "invalid entry")
         with z.open(item) as f:
-            check(hashlib.file_digest(f, "sha256").hexdigest() == sha, "damaged entry")
+            require(hashlib.file_digest(f, "sha256").hexdigest() == sha, "damaged entry")
     return info
 
 
 def verify(archive, digest):
-    check(checksum(archive) == digest, "incorrect outer digest")
+    require(checksum(archive) == digest, "incorrect outer digest")
     with zipfile.ZipFile(archive) as z:
         info = metadata(z)
     return info
 
 
 def make(archive, complete):
-    check(not archive.exists() and not archive.is_symlink(), "output already exists")
+    require(not archive.exists() and not archive.is_symlink(), "output already exists")
     sources = wanted(complete)
-    check(all(p.is_file() and not p.is_symlink() for p in sources), "missing artifact")
+    require(all(p.is_file() and not p.is_symlink() for p in sources), "missing artifact")
     info = dict(
-        schema=1, variant="complete" if complete else "training", terms=LICENSE, files={p.as_posix(): checksum(p) for p in sources}
+        schema=SCHEMA,
+        variant="complete" if complete else "training",
+        terms=LICENSE,
+        files={p.as_posix(): checksum(p) for p in sources},
     )
     if complete:
         winner = json.loads((RUN / "qualification/selection.json").read_text())
         design = json.loads((RUN / "holdout/design.json").read_text())
-        check(info["files"][winner["checkpoint"]] == winner["sha256"] == design["checkpoint_sha256"], "selected model mismatch")
+        require(info["files"][winner["checkpoint"]] == winner["sha256"] == design["checkpoint_sha256"], "selected model mismatch")
+        crossing = json.loads((RUN / "crossing-test/design.json").read_text())
+        require(all(info["files"][m["path"]] == m["sha256"] for m in crossing["models"].values()), "crossing model mismatch")
         info["model"] = winner["checkpoint"]
     archive.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=archive.parent) as t:
@@ -114,16 +124,16 @@ def make(archive, complete):
 
 def restore(archive, target, digest):
     target = target.resolve()
-    check(target.is_dir(), "create a fresh research workspace first")
-    check(checksum(archive) == digest, "archive checksum failed")
+    require(target.is_dir(), "create a fresh research workspace first")
+    require(checksum(archive) == digest, "archive checksum failed")
     with zipfile.ZipFile(archive) as z:
         info = metadata(z)
         pending = []
         for name, sha in info["files"].items():
             dest = target / name
-            check(not dest.is_symlink() and dest.resolve() == dest and dest.is_relative_to(target), "unexpected link")
+            require(not dest.is_symlink() and dest.resolve() == dest and dest.is_relative_to(target), "unexpected link")
             if dest.exists():
-                check(dest.is_file() and checksum(dest) == sha, "different file already exists")
+                require(dest.is_file() and checksum(dest) == sha, "different file already exists")
             else:
                 pending.append(dest)
         for dest in pending:
@@ -131,7 +141,7 @@ def restore(archive, target, digest):
             name = dest.relative_to(target).as_posix()
             with os.fdopen(os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
                 f.write(z.read(name))
-            check(checksum(dest) == info["files"][name], "restored file changed")
+            require(checksum(dest) == info["files"][name], "restored file changed")
     print("Restored", len(pending), "verified files. Selected checkpoint", info.get("model", "training only"))
 
 

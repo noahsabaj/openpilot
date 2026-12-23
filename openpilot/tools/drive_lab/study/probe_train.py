@@ -11,19 +11,17 @@ Strict zero-leakage protocol:
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import time
 
 import numpy as np
 from scipy.optimize import minimize
 
-from openpilot.tools.trajectory_lab.challenge import signal_tests
-from openpilot.tools.trajectory_lab.compare import HORIZONS, metrics, summarize, xy
-from openpilot.tools.trajectory_lab.events import Scene
+from openpilot.tools.trajectory_lab.compare import xy
 
-ADV = Path(__file__).resolve().parents[1]
-PROBE_DIR = ADV / 'study/probe'
-OUT = ADV / '../../outputs/Drive-Lab/results'
+from study import suite
+
+PROBE_DIR = suite.ADV / 'study/probe'
+MOVING = ('stop', 'sig_stop', 'slowdown', 'cruise', 'sig_move')
 
 
 def apply_braking(base_xy, decel_mps2, *, hold_still=False, stop_dist_m=None):
@@ -33,26 +31,13 @@ def apply_braking(base_xy, decel_mps2, *, hold_still=False, stop_dist_m=None):
     return np.zeros_like(p)
   if decel_mps2 <= 1e-6 and stop_dist_m is None:
     return p.copy()
-  pts = np.vstack(([0.0, 0.0], p))
-  segs = np.linalg.norm(np.diff(pts, axis=0), axis=1)
-  s_base = np.r_[0.0, np.cumsum(segs)]
-  v0 = float(segs[0])
+  v0 = float(np.linalg.norm(p[0]))
   if v0 < 0.05:
     return p.copy()
   a = float(decel_mps2)
   if stop_dist_m is not None and stop_dist_m > 0.5:
-    a_dist = 0.5 * v0 * v0 / float(stop_dist_m)
-    a = max(a, a_dist) if a > 0 else a_dist
-  a = float(np.clip(a, 0.4, 3.5))
-  t_stop = v0 / a
-  s_max = 0.5 * v0 * v0 / a
-  out = np.empty_like(p)
-  for i, t in enumerate(HORIZONS):
-    s_brake = v0 * t - 0.5 * a * t * t if t <= t_stop else s_max
-    s_hyb = min(float(s_base[i + 1]), float(s_brake))
-    out[i, 0] = float(np.interp(s_hyb, s_base, pts[:, 0]))
-    out[i, 1] = float(np.interp(s_hyb, s_base, pts[:, 1]))
-  return out
+    a = max(a, 0.5 * v0 * v0 / float(stop_dist_m))
+  return suite.brake(p, float(np.clip(a, 0.4, 3.5)))
 
 
 def sigmoid(z):
@@ -141,68 +126,13 @@ def fit_ridge(X, y, reg_l2):
   return w, b
 
 
-def fit_mlp_binary(X, y, hidden_dim=24, reg_l2=0.1, seed=42):
+def _fit_mlp(X, y, hidden_dim, reg_l2, seed, start, point_loss):
   """Compact 1-hidden-layer tanh MLP with L2 weight decay trained by L-BFGS-B."""
   n, d = X.shape
   rng = np.random.default_rng(seed)
-  scale1 = np.sqrt(1.0 / d)
-  scale2 = np.sqrt(1.0 / hidden_dim)
-  init = np.concatenate(
-    [
-      rng.normal(0.0, scale1, size=d * hidden_dim),
-      np.zeros(hidden_dim),
-      rng.normal(0.0, scale2, size=hidden_dim),
-      np.zeros(1),
-    ]
-  )
-  s1 = d * hidden_dim
-  s2 = s1 + hidden_dim
-  s3 = s2 + hidden_dim
-
-  def unpack(params):
-    W1 = params[:s1].reshape(d, hidden_dim)
-    b1 = params[s1:s2]
-    w2 = params[s2:s3]
-    b2 = params[s3]
-    return W1, b1, w2, b2
-
-  def loss_and_grad(params):
-    W1, b1, w2, b2 = unpack(params)
-    a1 = X @ W1 + b1
-    h = np.tanh(a1)
-    z = h @ w2 + b2
-    p = sigmoid(z)
-    ll = np.logaddexp(0.0, z) - y * z
-    loss = float(ll.mean()) + 0.5 * reg_l2 * (float(np.sum(W1 * W1)) + float(np.sum(w2 * w2)))
-    dz = (p - y) / n
-    gw2 = h.T @ dz + reg_l2 * w2
-    gb2 = float(dz.sum())
-    dh = np.outer(dz, w2) * (1.0 - h * h)
-    gW1 = X.T @ dh + reg_l2 * W1
-    gb1 = dh.sum(axis=0)
-    return loss, np.concatenate([gW1.ravel(), gb1, gw2, [gb2]])
-
-  res = minimize(loss_and_grad, init, jac=True, method='L-BFGS-B', options={'maxiter': 400})
-  return unpack(res.x)
-
-
-def predict_mlp_binary(params, X):
-  W1, b1, w2, b2 = params
-  return sigmoid(np.tanh(X @ W1 + b1) @ w2 + b2)
-
-
-def fit_mlp_reg(X, y, hidden_dim=24, reg_l2=0.5, seed=42):
-  """Compact 1-hidden-layer tanh MLP regressor with L2 weight decay trained by L-BFGS-B."""
-  n, d = X.shape
-  rng = np.random.default_rng(seed)
-  init = np.concatenate(
-    [
-      rng.normal(0.0, np.sqrt(1.0 / d), size=d * hidden_dim),
-      np.zeros(hidden_dim),
-      rng.normal(0.0, np.sqrt(1.0 / hidden_dim), size=hidden_dim),
-      np.array([float(y.mean())]),
-    ]
-  )
+  first = rng.normal(0.0, np.sqrt(1.0 / d), size=d * hidden_dim)
+  second = rng.normal(0.0, np.sqrt(1.0 / hidden_dim), size=hidden_dim)
+  init = np.concatenate([first, np.zeros(hidden_dim), second, np.array([start])])
   s1 = d * hidden_dim
   s2 = s1 + hidden_dim
   s3 = s2 + hidden_dim
@@ -213,24 +143,57 @@ def fit_mlp_reg(X, y, hidden_dim=24, reg_l2=0.5, seed=42):
   def loss_and_grad(params):
     W1, b1, w2, b2 = unpack(params)
     h = np.tanh(X @ W1 + b1)
-    pred = h @ w2 + b2
-    err = pred - y
-    loss = 0.5 * float(np.mean(err * err)) + 0.5 * reg_l2 * (float(np.sum(W1 * W1)) + float(np.sum(w2 * w2)))
-    dz = err / n
-    gw2 = h.T @ dz + reg_l2 * w2
-    gb2 = float(dz.sum())
+    value, slope = point_loss(h @ w2 + b2)
+    loss = value + 0.5 * reg_l2 * (float(np.sum(W1 * W1)) + float(np.sum(w2 * w2)))
+    dz = slope / n
     dh = np.outer(dz, w2) * (1.0 - h * h)
-    gW1 = X.T @ dh + reg_l2 * W1
-    gb1 = dh.sum(axis=0)
-    return loss, np.concatenate([gW1.ravel(), gb1, gw2, [gb2]])
+    return loss, np.concatenate([(X.T @ dh + reg_l2 * W1).ravel(), dh.sum(axis=0), h.T @ dz + reg_l2 * w2, [float(dz.sum())]])
 
   res = minimize(loss_and_grad, init, jac=True, method='L-BFGS-B', options={'maxiter': 400})
   return unpack(res.x)
 
 
+def fit_mlp_binary(X, y, hidden_dim=24, reg_l2=0.1, seed=42):
+  return _fit_mlp(X, y, hidden_dim, reg_l2, seed, 0.0, lambda z: (float((np.logaddexp(0.0, z) - y * z).mean()), sigmoid(z) - y))
+
+
+def fit_mlp_reg(X, y, hidden_dim=24, reg_l2=0.5, seed=42):
+  return _fit_mlp(X, y, hidden_dim, reg_l2, seed, float(y.mean()), lambda z: (0.5 * float(np.mean((z - y) * (z - y))), z - y))
+
+
 def predict_mlp_reg(params, X):
   W1, b1, w2, b2 = params
   return np.tanh(X @ W1 + b1) @ w2 + b2
+
+
+def predict_mlp_binary(params, X):
+  return sigmoid(predict_mlp_reg(params, X))
+
+
+def fit_stop(X, y, reg, family='linear'):
+  """Fit a stop classifier on standardized features. Returns a function that gives the stop probability."""
+  if family == 'mlp':
+    params = fit_mlp_binary(X, y, hidden_dim=24, reg_l2=reg, seed=42)
+    return lambda Z: predict_mlp_binary(params, Z)
+  w, b = fit_logistic(X, y, reg)
+  return lambda Z: sigmoid(Z @ w + b)
+
+
+def fit_decel(X, y, reg, family='linear'):
+  """Fit a deceleration regressor on standardized features. Returns a function that gives the deceleration in m/s^2."""
+  if family == 'mlp':
+    params = fit_mlp_reg(X, y, hidden_dim=24, reg_l2=reg, seed=42)
+    return lambda Z: np.clip(predict_mlp_reg(params, Z), 0.0, 3.5)
+  w, b = fit_ridge(X, y, reg)
+  return lambda Z: np.clip(Z @ w + b, 0.0, 3.5)
+
+
+def stop_labels(clips):
+  return np.array([1.0 if c['obs_last_step'] <= 1.0 else 0.0 for c in clips], dtype=np.float64)
+
+
+def moving_rows(rows, regimes):
+  return np.array([i for i in rows if regimes[i] in MOVING])
 
 
 def build_feature_views(z):
@@ -260,79 +223,35 @@ def stratified_split(regimes, dev_frac=0.2, seed=20261219):
   return np.array(sorted(tr_idx)), np.array(sorted(dv_idx))
 
 
-def _eval_row(path, truth, actors=None):
-  row = metrics(path, truth)
-  last = float(np.linalg.norm(path[4] - path[3]))
-  err = float(np.linalg.norm(path[4] - truth[4]))
-  row['predicted_still'] = bool(last <= 1.0)
-  row['stop'] = bool(last <= 1.0 and err <= 5.0)
-  if actors is not None:
-    row.update(signal_tests(path, truth, actors))
-  return row
-
-
-def _summarize_group(rows, has_actors):
-  s = summarize(rows)
-  s['predicted_still'] = sum(r['predicted_still'] for r in rows)
-  s['stop'] = sum(r['stop'] for r in rows)
-  if has_actors:
-    for k in ('stop_3m', 'stop_7m', 'depart', 'clear', 'progress', 'clear_and_progress'):
-      s[k] = sum(r[k] for r in rows)
-  dx = [float(r['end_dx_m']) for r in rows]
-  s['median_end_dx_m'] = round(float(np.median(dx)), 3)
-  return s
+def score_policy(cfg, p_stop, a_hat, scarab, obs, stop_mask, nonstop_mask):
+  """Score one gating policy on development clips. Scores are comparable only on the same clips."""
+  preds = np.asarray([apply_probe_policy(scarab[i], float(p_stop[i]), float(a_hat[i]), cfg) for i in range(len(p_stop))])
+  last_steps = np.linalg.norm(preds[:, 4] - preds[:, 3], axis=1)
+  end_errs = np.linalg.norm(preds[:, 4] - obs[:, 4], axis=1)
+  ades = np.linalg.norm(preds - obs, axis=2).mean(axis=1)
+  stop_passes = int(((last_steps[stop_mask] <= 1.0) & (end_errs[stop_mask] <= 5.0)).sum())
+  false_stills = int((last_steps[nonstop_mask] <= 1.0).sum())
+  mean_ade = float(ades.mean())
+  return {
+    'dev_stop_passes': stop_passes,
+    'dev_stop_n': int(stop_mask.sum()),
+    'dev_false_stills': false_stills,
+    'dev_nonstop_n': int(nonstop_mask.sum()),
+    'dev_mean_ade_m': round(mean_ade, 3),
+    'score': round(float(stop_passes * 2.0 - false_stills * 5.0 - mean_ade), 4),
+  }
 
 
 def calibrate_policy_on_dev(p_stop_dev, a_hat_dev, scarab_dev, obs_dev, regimes_dev, *, moving_only=False):
   """Select gating threshold and braking mode strictly on probe_dev (never test sets!)."""
   best = None
-  stop_mask = np.array([r == 'stop' for r in regimes_dev])
-  nonstop_mask = np.array([r == 'cruise' for r in regimes_dev]) if moving_only else np.array([r in ('cruise', 'depart') for r in regimes_dev])
+  stop_mask = np.isin(regimes_dev, ['stop'])
+  nonstop_mask = np.isin(regimes_dev, ['cruise'] if moving_only else ['cruise', 'depart'])
   for mode in ('fixed_1.5', 'continuous_reg', 'blend_reg', 'soft_continuous'):
     taus = np.linspace(0.35, 0.85, 21) if mode != 'soft_continuous' else np.linspace(0.25, 0.70, 10)
     for tau in taus:
-      preds = []
-      for i in range(len(p_stop_dev)):
-        p = float(p_stop_dev[i])
-        base = scarab_dev[i]
-        v0 = float(np.linalg.norm(base[0]))
-        if moving_only and v0 < 2.0:
-          preds.append(base.copy())
-          continue
-        if p < tau:
-          preds.append(base.copy())
-        else:
-          if mode == 'fixed_1.5':
-            a = 1.5
-          elif mode == 'continuous_reg':
-            a = float(np.clip(a_hat_dev[i], 0.8, 2.8))
-          elif mode == 'blend_reg':
-            a = float(np.clip(0.5 * 1.5 + 0.5 * a_hat_dev[i], 1.0, 2.5))
-          else:
-            # Smooth probability-scaled deceleration above threshold tau.
-            weight = float(np.clip((p - tau) / max(1.0 - tau, 0.15), 0.0, 1.0))
-            a = float(np.clip(weight * max(float(a_hat_dev[i]), 1.4), 0.0, 2.5))
-          hold = (not moving_only) and v0 < 1.0 and p >= max(tau, 0.6)
-          preds.append(apply_braking(base, a, hold_still=hold))
-      preds = np.asarray(preds)
-      last_steps = np.linalg.norm(preds[:, 4] - preds[:, 3], axis=1)
-      end_errs = np.linalg.norm(preds[:, 4] - obs_dev[:, 4], axis=1)
-      ades = np.linalg.norm(preds - obs_dev, axis=2).mean(axis=1)
-      stop_passes = int(((last_steps[stop_mask] <= 1.0) & (end_errs[stop_mask] <= 5.0)).sum())
-      false_stills = int((last_steps[nonstop_mask] <= 1.0).sum())
-      mean_ade = float(ades.mean())
-      score = stop_passes * 2.0 - false_stills * 5.0 - mean_ade
-      cand = {
-        'mode': mode,
-        'moving_only': moving_only,
-        'tau': round(float(tau), 4),
-        'dev_stop_passes': stop_passes,
-        'dev_stop_n': int(stop_mask.sum()),
-        'dev_false_stills': false_stills,
-        'dev_nonstop_n': int(nonstop_mask.sum()),
-        'dev_mean_ade_m': round(mean_ade, 3),
-        'score': round(float(score), 4),
-      }
+      cfg = {'mode': mode, 'moving_only': moving_only, 'tau': tau}
+      cand = cfg | {'tau': round(float(tau), 4)} | score_policy(cfg, p_stop_dev, a_hat_dev, scarab_dev, obs_dev, stop_mask, nonstop_mask)
       if best is None or cand['score'] > best['score']:
         best = cand
   return best
@@ -359,6 +278,19 @@ def apply_probe_policy(base_xy, p_stop, a_hat, cfg):
   return apply_braking(base_xy, a, hold_still=hold)
 
 
+def frozen_groups(cases, scarab, obs):
+  """Frozen-test labels, used after training to report AUCs. `slow` is a retrospective label and never an input."""
+  last = np.linalg.norm(obs[:, 4] - obs[:, 3], axis=1)
+  slow = (np.linalg.norm(obs[:, 0], axis=1) - last) >= 2.0
+  rows = {code: np.array([i for i, c in enumerate(cases) if c['study'] == code]) for code in 'CES'}
+  moving = np.array([i for i in rows['E'] if np.linalg.norm(scarab[i, 0]) >= 2.0])
+  return last, {'E_stop': (last <= 1.0, rows['E']), 'E_moving_stop': (last <= 1.0, moving), 'S_stop': (last <= 1.0, rows['S']), 'C_slow': (slow, rows['C'])}
+
+
+def frozen_aucs(groups, p_stop):
+  return {name: round(float(roc_auc(label[rows].astype(int), p_stop[rows])), 4) for name, (label, rows) in groups.items()}
+
+
 def render_markdown(rep):
   lines = [
     '# Frozen-Scarab Lightweight Stop & Deceleration Probe Report',
@@ -369,6 +301,7 @@ def render_markdown(rep):
     '',
     f"- **Disjoint pool:** {rep['dataset']['total']} recordings (`{rep['dataset']['train_n']}` train / `{rep['dataset']['dev_n']}` dev, 1 clip/recording, counts: `{rep['dataset']['counts']}`).",
     '- **Hyperparameter & threshold calibration:** Done strictly on `probe_dev`; frozen test sets `C`/`E`/`S` evaluated once.',
+    '- **Image range:** Argoverse images enter the models with limited-range brightness (16 to 235). openpilot cameras and the simulator use the full range (0 to 255).',
     '',
     '## 1. Representation Separability (Stop-vs-Move Classification & Decel Regression)',
     '',
@@ -398,35 +331,9 @@ def render_markdown(rep):
     '## 3. Frozen Benchmark Evaluation (`C`, `E`, `S` — Zero Tuning on Test Sets)',
     '',
   ]
-  for code in ('C', 'E', 'S'):
-    st = rep['frozen_eval'][code]
-    lines.append(f'### Set `{code}`')
-    lines.append('')
-    for g, models in st.items():
-      first = next(iter(models.values()))
-      has_extra = 'clear_and_progress' in first
-      lines.append(f"#### `{code}/{g}` (`n={first['n']}`)")
-      lines.append('')
-      if has_extra:
-        lines.append('| Model | ADE | 1 s err | 5 s err | `still` | `stop` (≤5 m) | `depart` | `clear+prog` | med dx |')
-        lines.append('|---|---:|---:|---:|---:|---:|---:|---:|---:|')
-      else:
-        lines.append('| Model | ADE | 1 s err | 5 s err | `still` | `stop` (≤5 m) | med dx |')
-        lines.append('|---|---:|---:|---:|---:|---:|---:|')
-      for mname, v in models.items():
-        if has_extra:
-          lines.append(
-            f"| {mname} | {v['ade_m']:.2f} m | {v['one_second_m']:.2f} m | {v['endpoint_m']:.2f} m | "
-            f"{v['predicted_still']}/{v['n']} | {v['stop']}/{v['n']} | {v['depart']}/{v['n']} | "
-            f"{v['clear_and_progress']}/{v['n']} | {v['median_end_dx_m']:+.2f} m |"
-          )
-        else:
-          lines.append(
-            f"| {mname} | {v['ade_m']:.2f} m | {v['one_second_m']:.2f} m | {v['endpoint_m']:.2f} m | "
-            f"{v['predicted_still']}/{v['n']} | {v['stop']}/{v['n']} | {v['median_end_dx_m']:+.2f} m |"
-          )
-      lines.append('')
-  return '\n'.join(lines)
+  for code, groups in rep['frozen_eval'].items():
+    lines += [f'### Set `{code}`', '', *suite.tables(code, groups, '####')]
+  return lines
 
 
 def main():
@@ -440,7 +347,7 @@ def main():
   tr_idx, dv_idx = stratified_split(regimes, dev_frac=0.2, seed=20261219)
   print(f'Split disjoint train pool ({len(regimes)} clips) -> train={len(tr_idx)}, dev={len(dv_idx)}', flush=True)
 
-  y_stop_all = np.array([1.0 if c['obs_last_step'] <= 1.0 else 0.0 for c in tr_meta['clips']], dtype=np.float64)
+  y_stop_all = stop_labels(tr_meta['clips'])
   y_decel_all = tr_z['opt_decel'].astype(np.float64)
   scarab_all = tr_z['scarab_xy'].astype(np.float64)
   obs_all = tr_z['obs_xy'].astype(np.float64)
@@ -452,15 +359,8 @@ def main():
   te_cases = te_meta['cases']
   te_scarab = te_z['scarab_xy'].astype(np.float64)
   te_obs = te_z['obs_xy'].astype(np.float64)
-  te_obs_last = np.linalg.norm(te_obs[:, 4] - te_obs[:, 3], axis=1)
-  # Retrospective slowdown label only. This is not an input to the estimator.
-  observed_first_second = np.linalg.norm(te_obs[:, 0], axis=1)
-  te_obs_slow = (observed_first_second - te_obs_last) >= 2.0
-
-  idx_e_all = np.array([i for i, c in enumerate(te_cases) if c['study'] == 'E'])
-  idx_e_mov = np.array([i for i in idx_e_all if np.linalg.norm(te_scarab[i, 0]) >= 2.0])
-  idx_s_all = np.array([i for i, c in enumerate(te_cases) if c['study'] == 'S'])
-  idx_c_all = np.array([i for i, c in enumerate(te_cases) if c['study'] == 'C'])
+  te_obs_last, groups = frozen_groups(te_cases, te_scarab, te_obs)
+  idx_e_all = groups['E_stop'][1]
 
   # Probe configurations to train and ablate (both pooled all-regime and moving-approach-only!).
   probe_specs = [
@@ -474,9 +374,9 @@ def main():
     ('Moving MLP(hidden+parsed)', 'hidden_parsed', 'mlp', True),
   ]
 
-  mov_mask_all = np.array([r in ('stop', 'slowdown', 'cruise') for r in regimes])
-  tr_mov_idx = np.array([i for i in tr_idx if mov_mask_all[i]])
-  dv_mov_idx = np.array([i for i in dv_idx if mov_mask_all[i]])
+  tr_mov_idx = moving_rows(tr_idx, regimes)
+  dv_mov_idx = moving_rows(dv_idx, regimes)
+  dv_regimes = [regimes[i] for i in dv_idx]
 
   probes_report = {}
   test_preds_by_probe = {}
@@ -494,37 +394,21 @@ def main():
 
     # 1. Stop classifier tuned strictly on probe_dev AUC.
     best_cls = None
-    if family == 'linear':
-      for reg in (0.01, 0.05, 0.2, 1.0, 5.0, 20.0, 100.0):
-        w, b = fit_logistic(Xtr, y_stop_all[fit_tr], reg)
-        p_dv = sigmoid(Xdv @ w + b)
-        auc = roc_auc(y_stop_all[fit_dv], p_dv)
-        if best_cls is None or auc > best_cls['auc']:
-          best_cls = {'reg': reg, 'auc': auc, 'p_dv': p_dv, 'p_te': sigmoid(Xte @ w + b)}
-    else:
-      for reg in (0.05, 0.2, 1.0, 3.0, 10.0):
-        params = fit_mlp_binary(Xtr, y_stop_all[fit_tr], hidden_dim=24, reg_l2=reg, seed=42)
-        p_dv = predict_mlp_binary(params, Xdv)
-        auc = roc_auc(y_stop_all[fit_dv], p_dv)
-        if best_cls is None or auc > best_cls['auc']:
-          best_cls = {'reg': reg, 'auc': auc, 'p_dv': p_dv, 'p_te': predict_mlp_binary(params, Xte)}
+    for reg in (0.01, 0.05, 0.2, 1.0, 5.0, 20.0, 100.0) if family == 'linear' else (0.05, 0.2, 1.0, 3.0, 10.0):
+      p_stop = fit_stop(Xtr, y_stop_all[fit_tr], reg, family)
+      p_dv = p_stop(Xdv)
+      auc = roc_auc(y_stop_all[fit_dv], p_dv)
+      if best_cls is None or auc > best_cls['auc']:
+        best_cls = {'reg': reg, 'auc': auc, 'p_dv': p_dv, 'predict': p_stop}
 
     # 2. Continuous deceleration regressor tuned strictly on probe_dev MAE.
     best_reg = None
-    if family == 'linear':
-      for reg in (1.0, 10.0, 50.0, 200.0, 1000.0, 5000.0):
-        w, b = fit_ridge(Xtr, y_decel_all[fit_tr], reg)
-        a_dv = np.clip(Xdv @ w + b, 0.0, 3.5)
-        mae = float(np.mean(np.abs(a_dv - y_decel_all[fit_dv])))
-        if best_reg is None or mae < best_reg['mae']:
-          best_reg = {'reg': reg, 'mae': mae, 'a_dv': a_dv, 'a_te': np.clip(Xte @ w + b, 0.0, 3.5)}
-    else:
-      for reg in (0.1, 0.5, 2.0, 8.0, 25.0):
-        params = fit_mlp_reg(Xtr, y_decel_all[fit_tr], hidden_dim=24, reg_l2=reg, seed=42)
-        a_dv = np.clip(predict_mlp_reg(params, Xdv), 0.0, 3.5)
-        mae = float(np.mean(np.abs(a_dv - y_decel_all[fit_dv])))
-        if best_reg is None or mae < best_reg['mae']:
-          best_reg = {'reg': reg, 'mae': mae, 'a_dv': a_dv, 'a_te': np.clip(predict_mlp_reg(params, Xte), 0.0, 3.5)}
+    for reg in (1.0, 10.0, 50.0, 200.0, 1000.0, 5000.0) if family == 'linear' else (0.1, 0.5, 2.0, 8.0, 25.0):
+      decel = fit_decel(Xtr, y_decel_all[fit_tr], reg, family)
+      a_dv = decel(Xdv)
+      mae = float(np.mean(np.abs(a_dv - y_decel_all[fit_dv])))
+      if best_reg is None or mae < best_reg['mae']:
+        best_reg = {'reg': reg, 'mae': mae, 'a_dv': a_dv, 'predict': decel}
 
     # 3. Calibrate gating policy strictly on probe_dev.
     dev_policy = calibrate_policy_on_dev(
@@ -535,10 +419,21 @@ def main():
       [regimes[i] for i in fit_dv],
       moving_only=moving_only,
     )
+    # The pooled and moving probes calibrate on different clips, so compare every chosen policy on the whole of probe_dev.
+    Xdv_full = std.transform(X_all[dv_idx])
+    full = score_policy(
+      dev_policy,
+      best_cls['predict'](Xdv_full),
+      best_reg['predict'](Xdv_full),
+      scarab_all[dv_idx],
+      obs_all[dv_idx],
+      np.isin(dv_regimes, ['stop']),
+      np.isin(dv_regimes, ['cruise', 'depart']),
+    )
 
     # 4. Evaluate frozen test AUCs and test trajectories ONCE.
-    p_te = best_cls['p_te']
-    a_te = best_reg['a_te']
+    p_te = best_cls['predict'](Xte)
+    a_te = best_reg['predict'](Xte)
     test_probs_by_probe[pname] = {'p_stop': p_te, 'a_hat': a_te}
     test_preds_by_probe[pname] = np.asarray(
       [apply_probe_policy(te_scarab[i], float(p_te[i]), float(a_te[i]), dev_policy) for i in range(len(te_cases))]
@@ -551,12 +446,8 @@ def main():
       'dev_stop_auc': round(float(best_cls['auc']), 4),
       'dev_decel_mae': round(float(best_reg['mae']), 4),
       'dev_policy': dev_policy,
-      'test_auc': {
-        'E_stop': round(float(roc_auc((te_obs_last[idx_e_all] <= 1.0).astype(int), p_te[idx_e_all])), 4),
-        'E_moving_stop': round(float(roc_auc((te_obs_last[idx_e_mov] <= 1.0).astype(int), p_te[idx_e_mov])), 4),
-        'S_stop': round(float(roc_auc((te_obs_last[idx_s_all] <= 1.0).astype(int), p_te[idx_s_all])), 4),
-        'C_slow': round(float(roc_auc(te_obs_slow[idx_c_all].astype(int), p_te[idx_c_all])), 4),
-      },
+      'dev_policy_full_score': full['score'],
+      'test_auc': frozen_aucs(groups, p_te),
     }
     print(
       f"{pname:28s} | dev AUC={best_cls['auc']:.3f} MAE={best_reg['mae']:.3f} | "
@@ -605,68 +496,20 @@ def main():
     'Moving Linear(hidden+parsed)',
     'Moving MLP(hidden+parsed)',
   ]
-  specs = [
-    ('C', ADV / 'bench/results/trajectories.json', None, None, None, ('fixed', 'enriched')),
-    (
-      'E',
-      ADV / 'study/results/trajectories.json',
-      ADV / 'study/selection.json',
-      ADV / 'study/task/sealed/index.json',
-      ADV / 'study/raw',
-      ('stop', 'stopped_car', 'red_light', 'depart', 'green_light', 'conflict', 'control'),
-    ),
-    (
-      'S',
-      ADV / 'study/signals/results/trajectories.json',
-      ADV / 'study/signals/selection.json',
-      ADV / 'study/signals/task/sealed/index.json',
-      ADV / 'study/raw',
-      ('stop', 'red_light', 'move', 'green_approach'),
-    ),
-  ]
-
   case_to_idx = {c['case']: i for i, c in enumerate(te_cases)}
   frozen_eval = {}
-  for code, traj_p, sel_p, idx_p, raw_dir, groups in specs:
-    trajs = json.loads(traj_p.read_text())
-    has_actors = sel_p is not None
-    scenes = {}
-    if has_actors:
-      roles = json.loads(sel_p.read_text())
-      index = json.loads(idx_p.read_text())
-      for t in trajs:
-        k = t['case']
-        sc = Scene((raw_dir / roles[k]['record']).resolve())
-        scenes[k] = sc.actors(sc.seconds(index[k]['stamp']))
-
-    rows = []
-    model_list = ['Scarab', 'Springbok', *[f'Scarab + {p}' for p in selected_probes]]
-    for t in trajs:
-      k = t['case']
-      ti = case_to_idx[k]
-      truth = xy(t['observed'])
-      actors = scenes.get(k)
-      preds = {
-        'Scarab': xy(t['forecasts']['Scarab']),
-        'Springbok': xy(t['forecasts']['Springbok']),
-      }
-      for p in selected_probes:
-        preds[f'Scarab + {p}'] = test_preds_by_probe[p][ti]
-      for mname, path in preds.items():
-        st = _eval_row(path, truth, actors=actors)
-        st['end_dx_m'] = float(path[4, 0] - truth[4, 0])
-        rows.append({'case': k, 'panel': t['panel'], 'subtype': t.get('subtype', ''), 'model': mname, **st})
-
-    frozen_eval[code] = {}
-    for g in groups:
-      g_rows = [r for r in rows if g in (r['panel'], r['subtype'])]
-      if not g_rows:
-        continue
-      frozen_eval[code][g] = {m: _summarize_group([r for r in g_rows if r['model'] == m], has_actors) for m in model_list}
+  for code, names in suite.GROUPS.items():
+    trajs, actors = suite.cases(code)
+    frozen_eval[code] = suite.score(
+      trajs,
+      actors,
+      lambda t: suite.forecasts(t) | {f'Scarab + {p}': test_preds_by_probe[p][case_to_idx[t['case']]] for p in selected_probes},
+      names,
+    )
 
   # Save per-case probe predictions for downstream inspection / Drive-Lab integration.
   per_case_out = {}
-  best_probe_name = max(probes_report, key=lambda k: probes_report[k]['dev_policy']['score'])
+  best_probe_name = max(probes_report, key=lambda k: probes_report[k]['dev_policy_full_score'])
   for i, c in enumerate(te_cases):
     per_case_out[c['case']] = {
       'study': c['study'],
@@ -693,10 +536,7 @@ def main():
     'elapsed_s': round(time.time() - t0, 2),
   }
 
-  OUT.mkdir(parents=True, exist_ok=True)
-  (OUT / 'probe-report.json').write_text(json.dumps(report, indent=2, allow_nan=False) + '\n')
-  (OUT / 'probe-report.md').write_text(render_markdown(report))
-  print(f'Wrote {OUT / "probe-report.json"} and .md (best dev probe: {best_probe_name}) in {time.time() - t0:.1f}s', flush=True)
+  suite.write('probe-report', report, render_markdown(report))
 
 
 if __name__ == '__main__':

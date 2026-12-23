@@ -1,4 +1,5 @@
 'use strict';
+// Loaded after lab.js and uses its helpers: el, put, make, fmt, clamp, pressed, fail, showModal, addTable, LAYOUTS and GOVERNOR_MODELS.
 const v=el('rigVideo'),pan=el('pan'),strip=el('strip'),bird=el('above');
 const ids=['REAR_LEFT','LEFT','FRONT_LEFT','FRONT','FRONT_RIGHT','RIGHT','REAR_RIGHT'];
 const nameOf=id=>id.toLowerCase().replaceAll('_',' ').replace(/^./,a=>a.toUpperCase());
@@ -121,6 +122,14 @@ function drawStreet(){
    }
  }
 }
+// The export lists tracks out to 13 m and every alert. The ground view ends 12 m from the car.
+function inGroundView(bev){
+ const shown=bev.tracks.filter(t=>Math.abs(t.x)<=12&&Math.abs(t.y)<=12),visible=new Set(shown.map(t=>t.id));
+ const labels={front_conflict:'Front corridor',blind_spot_left:'Blind spot L',blind_spot_right:'Blind spot R',rear_approach:'Rear approach'};
+ const alerts=[...new Set(bev.alerts.map(a=>a.kind))].map(kind=>
+  (labels[kind]||kind)+(bev.alerts.some(a=>a.kind===kind&&visible.has(a.id))?'':' (beyond view)'));
+ return {shown,alerts};
+}
 function drawBird(){
  const c=bird.getContext('2d'),size=bird.width,r=size/2;
  c.drawImage(sceneBuffer,0,320,800,800,0,0,size,size);
@@ -135,6 +144,7 @@ function drawBird(){
  c.restore();
  const bev=RIG.bevOverlay?.frames?.[idx];
  if(bev && el('showBev')?.checked){
+  const {shown,alerts}=inGroundView(bev);
   const ppm=size/24,toX=y=>r-y*ppm,toY=x=>r-x*ppm;
   c.save();
   // Blind-spot zones (x in [-8, 2.5], |y| in [1.6, 5.5]) and rear corridor (|y| <= 2.2, x < -1).
@@ -146,7 +156,7 @@ function drawBird(){
   c.strokeStyle='#ff8a7a70';
   c.strokeRect(toX(2.2),toY(-1.0),4.4*ppm,toY(-12.0)-toY(-1.0));
   c.setLineDash([]);
-  for(const tr of bev.tracks){
+  for(const tr of shown){
    const px=toX(tr.y),py=toY(tr.x);
    if(tr.alerts.length){
     c.beginPath();c.arc(px,py,15,0,Math.PI*2);c.strokeStyle='#ff8a7a';c.lineWidth=3;c.stroke();
@@ -159,11 +169,9 @@ function drawBird(){
    c.font='600 13px system-ui';c.textAlign='left';c.fillStyle='#eafaf8';
    c.fillText('T'+tr.id+(tr.nf?'*':''),px+11,py+4);
   }
-  const labels={front_conflict:'Front corridor',blind_spot_left:'Blind spot L',blind_spot_right:'Blind spot R',rear_approach:'Rear approach'};
-  const active=[...new Set(bev.alerts.map(a=>labels[a.kind]||a.kind))];
-  const summary='BEV · '+bev.tracks.length+' tracks · '+(active.length?active.join(' · '):'Clear');
+  const summary='BEV · '+shown.length+' tracks · '+(alerts.length?alerts.join(' · '):'Clear');
   c.fillStyle='#06141ae0';c.fillRect(10,size-38,size-20,28);
-  c.font='600 15px system-ui';c.textAlign='left';c.fillStyle=active.length?'#ffb4a6':'#96eedb';
+  c.font='600 15px system-ui';c.textAlign='left';c.fillStyle=alerts.length?'#ffb4a6':'#96eedb';
   c.fillText(summary,20,size-19);
   c.restore();
  }
@@ -283,18 +291,9 @@ if(el('showBev'))el('showBev').onchange=()=>renderRig();
 el('objectInfo').onclick=()=>{
  v.pause();const b=showModal('How much did the extra cameras add?');
  make('p','This clip uses a separate YOLOX-S detector on the camera images. A box is a detection. It can miss or misidentify objects. The panorama hides some duplicate boxes across overlapping views. Raw feeds and scores keep their original detections. Seams can still show duplicates.',b);
- const wrap=make('div','',b);wrap.className='tablewrap';
- const table=make('table','',wrap),head=table.createTHead().insertRow();
- for(const name of ['Cameras','Matched','Vehicles','Pedestrians','Distinct tracks'])make('th',name,head);
- const t=table.createTBody(),summary=detection.scores.summary;
- for(const [id,txt]of [['center','Front center'],['forward_three','Three forward'],['forward_plus_rear','Forward + rear pair'],['all_seven','All seven']]){
-   const row=t.insertRow();row.insertCell().textContent=txt;
-   for(const tag of ['all','vehicle','person']){
-     const s=summary[tag];
-     row.insertCell().textContent=s.layouts[id].matched+' / '+s.n;
-   }
-   row.insertCell().textContent=summary.all.layouts[id].distinct_matched_tracks+' / '+detection.scores.tracks;
- }
+ const summary=detection.scores.summary,tags=['all','vehicle','person'],columns=['Cameras','Matched','Vehicles','Pedestrians','Distinct tracks'];
+ const matchRows=(s,tracks)=>LAYOUTS.map(([id,txt])=>[txt,...tags.map(tag=>s[tag].layouts[id].matched+' / '+s[tag].n),s.all.layouts[id].distinct_matched_tracks+' / '+tracks]);
+ addTable(b,columns,matchRows(summary,detection.scores.tracks));
  make('p','Each observation is one labeled track at one instant. Matching requires compatible classes and at least 0.30 box intersection over union. The denominator is the same across camera sets. It includes projectable vehicles, trucks and people within 3–35 m, including parked vehicles. It omits riders and bicycles. A projected object may be obscured.',b);
  make('p','One short scene, with many repeated views of the same actors. These numbers cannot establish real-world precision, safety, or autonomous driving capability. The camera-loss control does not alter these recorded results.',b);
  const link=make('a','Download the bridge clip report',b);link.href='results/surround/matches.json';link.download='matches.json';
@@ -302,18 +301,7 @@ el('objectInfo').onclick=()=>{
   const rs=RIG.ringStudy;
   make('h3','20-recording disjoint validation study',b);
   make('p',rs.records+' separate AV2 validation recordings ('+rs.sweeps+' sweeps, '+rs.tracks+' tracks, '+rs.summary.all.n+' observations, max sweep offset '+fmt(rs.max_sweep_offset_ms,1)+' ms).',b);
-  const rwrap=make('div','',b);rwrap.className='tablewrap';
-  const rtable=make('table','',rwrap),rhead=rtable.createTHead().insertRow();
-  for(const name of ['Cameras','Matched','Vehicles','Pedestrians','Distinct tracks'])make('th',name,rhead);
-  const rt=rtable.createTBody();
-  for(const [id,txt]of [['center','Front center'],['forward_three','Three forward'],['forward_plus_rear','Forward + rear pair'],['all_seven','All seven']]){
-   const row=rt.insertRow();row.insertCell().textContent=txt;
-   for(const tag of ['all','vehicle','person']){
-    const s=rs.summary[tag];
-    row.insertCell().textContent=s.layouts[id].matched+' / '+s.n;
-   }
-   row.insertCell().textContent=rs.summary.all.layouts[id].distinct_matched_tracks+' / '+rs.tracks;
-  }
+  addTable(b,columns,matchRows(rs.summary,rs.tracks));
   const inc=rs.increments;
   const line=(label,x)=>label+': +'+fmt(x.gain_pp,1)+' pp (95% CI '+fmt(x.recording_bootstrap_95_pp[0],1)+' to '+fmt(x.recording_bootstrap_95_pp[1],1)+' pp, '+x.gains_in+'/'+rs.records+' logs)';
   make('p',line('Rear pair vs forward three',inc.rear_pair)+' · '+line('Side pair vs forward+rear',inc.side_pair)+' · '+line('Rear+sides vs forward three',inc.sides_and_rear)+'.',b);
@@ -323,19 +311,12 @@ el('objectInfo').onclick=()=>{
   const br=RIG.bevRing;
   make('h3','20-recording BEV fusion study (360° 3–35 m ring)',b);
   make('p','Single-sweep flat-ground bottom-center projection across '+br.records+' disjoint AV2 recordings (includes occluded actors; no velocity tracking across 2 s spacing).',b);
-  const bwrap=make('div','',b);bwrap.className='tablewrap';
-  const btable=make('table','',bwrap),bhead=btable.createTHead().insertRow();
-  for(const name of ['Cameras','Raw hits','Fused','Collapsed','Recall','Med. error'])make('th',name,bhead);
-  const bt=btable.createTBody();
-  for(const [id,txt]of [['center','Front center'],['forward_three','Three forward'],['forward_plus_rear','Forward + rear pair'],['all_seven','All seven']]){
-   const row=bt.insertRow(),x=br.layouts[id];
-   row.insertCell().textContent=txt;
-   row.insertCell().textContent=x.raw_ground_hits;
-   row.insertCell().textContent=x.fused_objects;
-   row.insertCell().textContent=x.dedup_removed+' ('+fmt(100*x.dedup_rate,1)+'%)';
-   row.insertCell().textContent=fmt(100*x.recall,1)+'% ('+x.matched_observations+'/'+x.gt_observations+')';
-   row.insertCell().textContent=x.median_loc_error_m===null?'—':fmt(x.median_loc_error_m,2)+' m';
-  }
+  if(br.note)make('p',br.note,b);
+  addTable(b,['Cameras','Raw hits','Fused','Collapsed','Recall','Med. error'],LAYOUTS.map(([id,txt])=>{
+   const x=br.layouts[id];
+   return [txt,x.raw_ground_hits,x.fused_objects,x.dedup_removed+' ('+fmt(100*x.dedup_rate,1)+'%)',
+    fmt(100*x.recall,1)+'% ('+x.matched_observations+'/'+x.gt_observations+')',x.median_loc_error_m===null?'—':fmt(x.median_loc_error_m,2)+' m'];
+  }));
   const binc=br.increments;
   const bline=(lbl,v)=>lbl+': +'+fmt(v.gain_pp,1)+' pp ('+v.gains_in+'/'+br.records+' logs)';
   make('p',bline('Rear pair vs forward three',binc.rear_pair)+' · '+bline('Side pair vs forward+rear',binc.side_pair)+' · '+bline('Rear+sides vs forward three',binc.sides_and_rear)+'.',b);
@@ -347,19 +328,11 @@ el('objectInfo').onclick=()=>{
   const cb=RIG.conflictBev;
   make('h3','12-case E/conflict 7-camera BEV sidecar (−2.0 s to 0.0 s at 10 Hz)',b);
   make('p','Tracks conflicting actors and surrounding traffic across all '+cb.cases_count+' E/conflict AV2 scenes before decision time. Advisory only; no vehicle control.',b);
-  const cwrap=make('div','',b);cwrap.className='tablewrap';
-  const ctable=make('table','',cwrap),chead=ctable.createTHead().insertRow();
-  for(const name of ['Cameras','Ring recall','Med. error','Conflict sweeps','Cases hit','Sidecar alerts (non-fwd)'])make('th',name,chead);
-  const ct=ctable.createTBody();
-  for(const [id,txt]of [['center','Front center'],['forward_three','Three forward'],['forward_plus_rear','Forward + rear pair'],['all_seven','All seven']]){
-   const row=ct.insertRow(),x=cb.pooled[id];
-   row.insertCell().textContent=txt;
-   row.insertCell().textContent=fmt(100*x.recall,1)+'% ('+x.matched_observations+'/'+x.gt_observations+')';
-   row.insertCell().textContent=x.median_loc_error_m===null?'—':fmt(x.median_loc_error_m,2)+' m';
-   row.insertCell().textContent=x.conflict_sweeps_matched+' / '+x.conflict_sweeps_present;
-   row.insertCell().textContent=x.conflict_cases_detected+' / '+cb.cases_count;
-   row.insertCell().textContent=x.window_alerts_total+' ('+x.window_non_forward_alerts+')';
-  }
+  addTable(b,['Cameras','Ring recall','Med. error','Conflict sweeps','Cases hit','Sidecar alerts (non-fwd)'],LAYOUTS.map(([id,txt])=>{
+   const x=cb.pooled[id];
+   return [txt,fmt(100*x.recall,1)+'% ('+x.matched_observations+'/'+x.gt_observations+')',x.median_loc_error_m===null?'—':fmt(x.median_loc_error_m,2)+' m',
+    x.conflict_sweeps_matched+' / '+x.conflict_sweeps_present,x.conflict_cases_detected+' / '+cb.cases_count,x.window_alerts_total+' ('+x.window_non_forward_alerts+')'];
+  }));
   const clink=make('a','Download E/conflict BEV report (JSON)',b);clink.href='results/surround/conflict-bev-report.json';clink.download='conflict-bev-report.json';
   make('span',' · ',b);
   const cmlink=make('a','Markdown writeup',b);cmlink.href='results/surround/conflict-bev-report.md';
@@ -368,21 +341,11 @@ el('objectInfo').onclick=()=>{
   const bg=RIG.bevGovernor;
   make('h3','Zero-VLM 360° BEV Corridor-TTC yield governor (12 E/conflict + 8 E/control)',b);
   make('p','Purely kinematic yield governor driven solely by confirmed bev.py tracks over [−2.0 s, 0.0 s]. Zero VLM, zero learned weights, advisory/offline only.',b);
-  const gwrap=make('div','',b);gwrap.className='tablewrap';
-  const gtable=make('table','',gwrap),ghead=gtable.createTHead().insertRow();
-  for(const name of ['Model','E/conflict clear+prog','Conflict ADE','Conflict 5 s err','E/control clear+prog','Control ADE'])make('th',name,ghead);
-  const gt=gtable.createTBody();
-  for(const m of ['Scarab','Scarab + BEV Yield (center)','Scarab + BEV Yield (forward_three)','Scarab + BEV Yield (all_seven)','Springbok','Springbok + BEV Yield (center)','Springbok + BEV Yield (forward_three)','Springbok + BEV Yield (all_seven)']){
-   const c=bg.groups.conflict?.[m],t=bg.groups.control?.[m];
-   if(!c||!t)continue;
-   const row=gt.insertRow();
-   row.insertCell().textContent=m;
-   row.insertCell().textContent=c.clear_and_progress+' / '+c.n;
-   row.insertCell().textContent=fmt(c.ade_m,2)+' m';
-   row.insertCell().textContent=fmt(c.endpoint_m,2)+' m';
-   row.insertCell().textContent=t.clear_and_progress+' / '+t.n;
-   row.insertCell().textContent=fmt(t.ade_m,2)+' m';
-  }
+  addTable(b,['Model','E/conflict clear+prog','Conflict ADE','Conflict 5 s err','E/control clear+prog','Control ADE'],
+   GOVERNOR_MODELS.filter(m=>bg.groups.conflict?.[m]&&bg.groups.control?.[m]).map(m=>{
+    const c=bg.groups.conflict[m],t=bg.groups.control[m];
+    return [m,c.clear_and_progress+' / '+c.n,fmt(c.ade_m,2)+' m',fmt(c.endpoint_m,2)+' m',t.clear_and_progress+' / '+t.n,fmt(t.ade_m,2)+' m'];
+   }));
   const glink=make('a','Download BEV governor report (JSON)',b);glink.href='results/surround/bev-governor-report.json';glink.download='bev-governor-report.json';
   make('span',' · ',b);
   const gmlink=make('a','Markdown writeup',b);gmlink.href='results/surround/bev-governor-report.md';

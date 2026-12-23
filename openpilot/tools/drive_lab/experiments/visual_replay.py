@@ -19,6 +19,7 @@ from openpilot.tools.surround_lab.rig import load_rig, require
 from openpilot.tools.surround_lab.transport import from_nv12, to_nv12
 
 from .depth_bench import AV2_GROUND_Z, layout, read, version
+from .sectors import near_side
 
 ROOT = Path("../../outputs/Drive-Lab/results/review")
 VIEWS = ("FRONT", "FRONT_RIGHT", "RIGHT", "REAR_RIGHT", "REAR_LEFT", "LEFT", "FRONT_LEFT")
@@ -44,7 +45,7 @@ def select(home, boxes, roster):
         counts = Counter()
         for group in frames:
             for x, y, tag in labels(group, poses, table, times):
-                counts["near"] += int(-8 <= x <= 2.5 and 1.6 <= abs(y) <= 5.5)
+                counts["near"] += int(near_side(x, y))
                 counts["person"] += int(tag == "person" and x > 0 and abs(y) <= 16.0)
                 counts["rear"] += int(x < 0 and 0.6 * abs(y) < abs(x))
         by_log[key] = counts

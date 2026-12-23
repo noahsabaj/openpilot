@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import shutil
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from experiments.aggregate import (
     summarize,
 )
 
-WORK = Path(__file__).resolve().parents[1]
+WORK = Path(__file__).absolute().parents[1]
 SITE = WORK / "openpilot/openpilot/tools/trajectory_lab/site"
 OUT = (WORK / "../../outputs/Drive-Lab").resolve()
 REPORTS = OUT / "results"
@@ -28,6 +29,21 @@ REVIEW = REPORTS / "review"
 
 def read(p):
     return json.loads(p.read_text())
+
+
+def place(source, target):
+    """Publish a site file under a second name instead of a second copy. The viewer refuses symbolic links."""
+    target.unlink(missing_ok=True)
+    try:
+        os.link(source, target)
+    except OSError:  # another disk
+        shutil.copy2(source, target)
+
+
+def publish_folder(source, target):
+    for p in source.iterdir():
+        if p.is_file() and not p.name.startswith("."):
+            place(p, target / p.name)
 
 
 def partial():
@@ -186,12 +202,9 @@ def publish(draft, primary_only=False):
     )
     js = "const researchData = " + json.dumps(dataset, allow_nan=False, separators=(",", ":")) + ";\n"
     (REVIEW / "study.js").write_text(js)
-    for p in (SITE / "review").iterdir():
-        if p.suffix in (".html", ".js", ".css"):
-            shutil.copyfile(p, REVIEW / p.name)
+    publish_folder(SITE / "review", REVIEW)
     if not draft:
-        for name in ("index.html", "lab.css", "lab.js", "launch.py", "Open Camera Study.command"):
-            shutil.copy2(SITE / name, OUT / name)
+        publish_folder(SITE, OUT)
     print("review", report["cases"], "cases", len(js), "bytes", len(media), "local clips")
 
 

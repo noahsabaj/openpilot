@@ -209,7 +209,7 @@ function initDepth(){
   for(const [k,title] of Object.entries({all:'All directions',front:'Front',rear:'Rear',left:'Left side',right:'Right side',near_side:'Nearby sides'}))option('zone',k,title);
   $('zone').onchange=updateDepth;$('category').onchange=updateDepth;
   updateDepth();
-  put('observations','Tracking found more objects and also kept more unmatched estimates. '+pct(t.matched_predictions_pct)+' of all track estimates matched eligible labels, compared with '+pct(d.flat.matched_predictions_pct)+' for the original projection. Pedestrian recall remained '+pct(d.tracked_person.recall_pct)+'.');
+  put('observations','Tracking found more objects and also kept more unmatched estimates. '+pct(t.matched_predictions_pct)+' of all track estimates matched eligible labels, compared with '+pct(d.flat.matched_predictions_pct)+' for the original projection. Pedestrian recall went from '+pct(d.flat_person.recall_pct)+' to '+pct(d.tracked_person.recall_pct)+'.');
   put('outages','When two three-frame gaps were introduced per recording, the tracker matched '+pct(d.gap_only.recall_pct)+' of labels during the missing groups. The corresponding intact result was '+pct(d.intact_on_gap.recall_pct)+'. All 25 groups per recording were scored. The same 20 recordings also support a separate 120-group geometry check.');
 }
 const reasons={collision:'Collision',red_light_run:'Red crossing',stop_sign_miss:'Missed stop',off_road:'Off route',timeout:'Timeout'};
@@ -303,8 +303,10 @@ function comparisonView(){
   }
   showCase(activeCase);
 }
+// The incident video, its trace and its caption all come from this one trial.
+const INCIDENT='test-5-014';
 function selectExample(row){
-  const pick=(row.collision&&data.rechecks)?'incident':String(data.media.findIndex(m=>m.family===row.family));
+  const pick=(row.collision&&row.scenario_id===INCIDENT&&data.rechecks)?'incident':String(data.media.findIndex(m=>m.family===row.family));
   if(pick!=='-1' && $('clip').value!==pick){
     $('clip').value=pick;showVideo();
   }
@@ -320,7 +322,7 @@ function showVideo() {
       const rows=data.incident;
       const index=Math.min(rows.length-1,Math.max(0,Math.floor(time*5+.00001)));
       const r=rows[index];
-      if(primary[activeCase].scenario_id==='test-5-014'){
+      if(primary[activeCase].scenario_id===INCIDENT){
         $('inspectTime').value=String(index*4);inspectSpeed();
       }
       const person=r.tracks.find(t=>t.confirmed&&t.tag==='person');
@@ -338,7 +340,7 @@ function showVideo() {
     }else{
       film.ontimeupdate=film.onseeked=()=>updateMoment(film.currentTime);
     }
-    put('filmText','Instrumented rerun of test-5-014. The first confirmed pedestrian track appeared at 4.2 s. The model never requested braking beyond 1 m/s² before contact at 6.6 s. The graph shows the original trial.');
+    put('filmText','Instrumented rerun of '+INCIDENT+'. The first confirmed pedestrian track appeared at 4.2 s. The model never requested braking beyond 1 m/s² before contact at 6.6 s. The graph shows the original trial.');
     updateMoment(4.2);return;
   }
   const record=data.media[Number($('clip').value)];

@@ -3,23 +3,56 @@
 from __future__ import annotations
 
 import json
+import os
 from hashlib import sha256
 from pathlib import Path
 
 from opendbc.car import gen_empty_fingerprint
 from opendbc.car.can_definitions import CanData
 from opendbc.car.fw_versions import match_fw_to_car
-from opendbc.car.logreader import LogReader
 from opendbc.car.subaru.interface import CarInterface
 from opendbc.car.subaru.values import CAR
 
 PLATFORM = CAR.SUBARU_FORESTER_2022
 MANIFEST = json.loads(Path(__file__).with_name("corpus.json").read_text())
+LOW_SPEED_MPS = 39 * 0.44704  # Subaru EyeSight threshold
+
+
+class Rejected(ValueError):
+    """An input or output the tools refuse. The text is shown to the user, so keep it fixed and free of recorded data."""
 
 
 def check(test, message):
     if not test:
-        raise ValueError(message)
+        raise Rejected(message)
+
+
+def workspace_root():
+    """Find work/advance from the linked folder or from the real source folder."""
+    for folder in Path(__file__).absolute().parents:
+        if (folder / "opendbc-forester").is_dir() and (folder / "openpilot").is_dir():
+            return folder
+    raise SystemExit("Workspace not found. Keep opendbc-forester and openpilot side by side.")
+
+
+def outside_viewer(path):
+    viewer = (workspace_root() / "../../outputs/Drive-Lab").resolve()
+    check(not path.resolve().is_relative_to(viewer), "save traces and private data outside the browser viewer")
+
+
+def check_new(path):
+    check(not path.exists() and not path.is_symlink(), "output already exists")
+
+
+def write_private(path, text):
+    """Write once, readable only by the owner."""
+    check_new(path)
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as stream:
+        stream.write(text)
+
+
+def stopped(state):
+    return bool(state.standstill) or state.vEgo < 0.2
 
 
 def files(root):
@@ -35,15 +68,8 @@ def files(root):
     return list(enumerate(paths))
 
 
-def recording(path, *, corpus=True, events=None):
-    if events is None:
-        path = Path(path).resolve(strict=True)
-        check(path.is_file() and path.stat().st_size <= 128 * 1024**2, "local segment required")
-        lr = LogReader(str(path), only_union_types=True, sort_by_time=True)
-        cp = lr.first("carParams")
-    else:
-        lr = events
-        cp = next((e.carParams for e in lr if e.which() == "carParams"), None)
+def recording(events, *, corpus=True):
+    cp = next((e.carParams for e in events if e.which() == "carParams"), None)
     check(cp is not None, "No car parameters")
     exact, candidates = match_fw_to_car(cp.carFw, cp.carVin, allow_fuzzy=False, log=False)
     check(exact and candidates == {PLATFORM}, "Firmware did not uniquely match the Forester. No forced identification.")
@@ -60,7 +86,7 @@ def recording(path, *, corpus=True, events=None):
         )
     fingerprint = gen_empty_fingerprint()
     count = 0
-    for msg in lr:
+    for msg in events:
         if msg.which() != "can":
             continue
         count += 1
@@ -78,7 +104,7 @@ def recording(path, *, corpus=True, events=None):
     ci = CarInterface(model)
     # Trigger v1.0 lazy subscriptions before the first sample. Do this in both builds.
     ci.update([])
-    return ci, lr
+    return ci, events
 
 
 def packets(lr):

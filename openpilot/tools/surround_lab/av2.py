@@ -15,6 +15,9 @@ AV_NAMES = {
   'ring_side_left': 'LEFT',
   'ring_side_right': 'RIGHT',
 }
+# Height of the road in the AV2 vehicle frame, whose origin is above it. depth_bench.py holds the same value and is locked.
+# Estimated from vehicle bottoms on the development logs, which include the E/conflict clips.
+AV2_GROUND_Z = -0.34
 
 
 def prepare(root, output):

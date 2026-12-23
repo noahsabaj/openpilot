@@ -1,8 +1,9 @@
 from PIL import Image,ImageDraw,ImageFont
 from pathlib import Path
-import json,numpy as np, cv2, functools,subprocess,sys
+import json,numpy as np, cv2, functools
+from openpilot.tools.surround_lab.video import video_writer
 cv2.setNumThreads(2)
-data=json.load(open('final/alignment.json'))
+VIEW=Path(__file__).absolute().parent
 PAPER='#eaf3f2';DIM='#a5b5c0';ACC='#69edd4';BACK='#080f14';PANEL='#121f26';LINE='#2b404b';YEL='#ffcb87'
 W,H=1920,1080
 @functools.lru_cache(70)
@@ -30,7 +31,7 @@ gx=(gx-(mW-1)/2)/f
 gy=(gy-(mH-1)/2)/f
 X=np.arctan(gx)*3072/(2*np.pi)+1535.5
 Y=gy/np.sqrt(1+gx**2)*3072/(2*np.pi)+159.5
-def show(a,i):
+def show(a,i,slots):
  t=i/20
  angle=deg(t)
  wrap=(angle+360)%360
@@ -70,7 +71,7 @@ def show(a,i):
    if x2<1877:d.line((x2,609,x2,798),fill=ACC,width=3)
  d.polygon([(px-8,602),(px+8,602),(px,614)],fill=ACC)
  for j,key in enumerate(['REAR_LEFT','LEFT','FRONT_LEFT','FRONT','FRONT_RIGHT','RIGHT','REAR_RIGHT']):
-  x,y,w,h=data['slots'][key]
+  x,y,w,h=slots[key]
   img=a[y:y+h,x:x+w];p=42+264*j
   th=round(w*132/252)
   img=img[(h-th)//2:(h-th)//2+th]
@@ -79,16 +80,17 @@ def show(a,i):
  label(d,43,1044,'Argoverse 2 Sensor Dataset  ·  © 2021 Argo AI, LLC  ·  Reprojected and edited  ·  CC BY-NC-SA 4.0',18,DIM)
  label(d,1877,1044,'OFFLINE    /    NO VEHICLE CONTROL',18,ACC,'mono','rm')
  return b
-cap=cv2.VideoCapture('final/surround.mp4',cv2.CAP_FFMPEG)
-ff=['ffmpeg','-hide_banner','-loglevel','error','-y','-f','rawvideo','-s','1920x1080','-pix_fmt','rgb24','-framerate','20','-i','-','-an','-c:v','libx264','-crf','17','-threads','3','-preset','veryfast','-pix_fmt','yuv420p','-movflags','+faststart','-metadata','comment=Argoverse 2 Sensor Dataset © 2021 Argo AI, LLC. Adapted under CC BY-NC-SA 4.0. https://www.argoverse.org/about.html','Surround-view.mp4']
-proc=subprocess.Popen(ff,stdin=subprocess.PIPE)
-for i in range(220):
- ok,raw=cap.read()
- assert ok
- b=show(cv2.cvtColor(raw,cv2.COLOR_BGR2RGB),i)
- if i in (0,117,161):
-  b.resize((1152,648)).save(f'check{i}.jpg',quality=92)
- proc.stdin.write(b.tobytes())
-proc.stdin.close()
-assert proc.wait()==0
-cap.release()
+def main():
+ slots=json.loads((VIEW/'final/alignment.json').read_text())['slots']
+ cap=cv2.VideoCapture(str(VIEW/'final/surround.mp4'),cv2.CAP_FFMPEG)
+ credit='comment=Argoverse 2 Sensor Dataset © 2021 Argo AI, LLC. Adapted under CC BY-NC-SA 4.0. https://www.argoverse.org/about.html'
+ with video_writer(VIEW/'Surround-view.mp4',fps=20,size=(W,H),pix_fmt='rgb24',crf=17,extra=('-threads','3','-metadata',credit)) as pipe:
+  for i in range(220):
+   ok,raw=cap.read()
+   assert ok
+   b=show(cv2.cvtColor(raw,cv2.COLOR_BGR2RGB),i,slots)
+   if i in (0,117,161):
+    b.resize((1152,648)).save(VIEW/f'check{i}.jpg',quality=92)
+   pipe.write(b.tobytes())
+ cap.release()
+if __name__=='__main__':main()

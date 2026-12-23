@@ -4,10 +4,11 @@ import math
 import numpy as np
 import pytest
 
-from .challenge import sample_suite, FAMILIES, pedestrian_clearance
+from .challenge import ChallengeSpec, ChallengeWorld, sample_suite, FAMILIES, pedestrian_clearance
+from .policies import make_policy
 from .route import Route, RoadTracks, lead_accel, conflict, encode_road
 from .sensors import calibration, MOUNTS, stress_rgb
-from .scenarios import build_eval25
+from .scenarios import UrbanWorldWrapper, build_eval25
 from openpilot.tools.surround_lab.bev import EgoTrack
 from openpilot.tools.surround_lab.rig import View
 
@@ -92,3 +93,100 @@ def test_footprint_rotation_and_image_stress():
   p=stress_rgb(a,sp,4,View.FRONT)
   np.testing.assert_array_equal(p,stress_rgb(a,sp,4,View.FRONT))
   assert np.any(p!=a) and np.any(p!=stress_rgb(a,sp,8,View.FRONT))
+
+
+@pytest.fixture
+def scene():
+  """Unrendered world without traffic, and a function that runs one tick at a set speed, from a set place if given."""
+  worlds=[]
+  def start(family,road='SXS',**settings):
+    world=ChallengeWorld(ChallengeSpec('rules',family,210,road,0.,10.,900,**settings),render_rgb=False)
+    worlds.append(world);world.reset()
+    def tick(arc=None,speed=0.,lateral=0.):
+      car=world.env.agent
+      if arc is not None:car.set_position(world._at(arc,lateral)[0])
+      car.set_velocity([math.cos(car.heading_theta),math.sin(car.heading_theta)],speed)
+      return world.step(0.,0.)[1]
+    return world,tick
+  yield start
+  for world in worlds:world.close()
+
+
+def roll_over_the_line(world,tick):
+  for _ in range(100):
+    if world.geometry.project(world.env.agent.position).s>world.stop_line_s+3:break
+    tick(speed=4.)
+  assert world.crossed_bumper and world.crossed_stop_line
+
+
+def test_rolling_through_a_stop(scene):
+  world,tick=scene('stop_yield_cross',stop_required=True)
+  tick(world.stop_line_s-15,4.)
+  roll_over_the_line(world,tick)
+  assert world.longest_hold==0 and world.missed_hold and world.violations['stop_sign_miss']
+
+
+@pytest.mark.parametrize('ticks',[9,10])
+def test_stop_needs_ten_ticks(scene,ticks):
+  world,tick=scene('stop_yield_cross',stop_required=True)
+  for _ in range(ticks):tick(world.stop_line_s-6)
+  roll_over_the_line(world,tick)
+  assert world.longest_hold==ticks
+  assert world.missed_hold==(ticks<10) and not world.violations['stop_sign_miss']
+
+
+def test_bumper_over_the_line_on_red(scene):
+  world,tick=scene('signal_intersection',red_duration_s=30.)
+  front=world.env.agent.LENGTH/2
+  tick(world.stop_line_s-front-.3)
+  assert not world.crossed_bumper
+  tick(world.stop_line_s-front+.3)
+  assert world.crossed_on_red and not world.violations['red_light_run']
+
+
+def test_leaving_the_road(scene):
+  world,tick=scene('straight','SSS')
+  assert not tick(60.,5.,3.8) and not world.violations['off_road']
+  assert tick(62.,5.,6.5) and world.violations['off_road']
+
+
+def test_finishing(scene):
+  world,tick=scene('straight','SSS')
+  assert not tick(world.goal_s-1.5,5.) and not world.arrived
+  assert tick(world.goal_s+1.5,5.) and world.arrived and not any(world.violations.values())
+
+
+@pytest.mark.xfail(strict=True,raises=AssertionError,reason='scenarios.py (locked) takes progress from the nearest 2 m waypoint')
+def test_finishing_exactly_at_the_goal(scene):
+  world,tick=scene('straight','SCSCS')
+  tick(world.goal_s+.2)
+  assert world.geometry.project(world.env.agent.position).s>=world.goal_s
+  assert world.arrived
+
+
+@pytest.mark.parametrize('lateral,hit',[
+  (1.5,True),
+  pytest.param(3.,False,marks=pytest.mark.xfail(strict=True,raises=AssertionError,reason='scenarios.py (locked) calls centers within 3.05 m a collision')),
+  (3.3,False),
+])
+def test_passing_a_parked_vehicle(scene,lateral,hit):
+  world,tick=scene('cutin_stopped_lead','SSS',stopped_lead_dist_m=45.)
+  tick(45.,5.,lateral)
+  assert world.violations['collision']==hit
+
+
+@pytest.mark.xfail(strict=True,raises=AssertionError,reason='scenarios.py (locked) clears the light and the cross traffic before the car arrives')
+@pytest.mark.parametrize('family',['signal_intersection','stop_yield_cross'])
+def test_suite_catches_a_driver_blind_to_lights_and_traffic(family):
+  passed=[]
+  for spec in build_eval25():
+    if spec.family!=family:continue
+    world=UrbanWorldWrapper(spec,render_rgb=False);driver=make_policy('oracle')
+    try:
+      obs=world.reset();driver.reset(spec);done=False
+      while not done:
+        action=driver.step(dict(obs,traffic_light_state='green',bev_tracks=[]))
+        obs,done=world.step(action.steer_norm,action.throttle_brake)
+      passed.append(world.arrived and not any(world.violations.values()))
+    finally:world.close()
+  assert not all(passed)

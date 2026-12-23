@@ -46,7 +46,10 @@ const help={
  green_approach:'The car was already moving on a green approach. These examples check for missed progress. They do not measure reaction time.'};
 const metricKey={stop:'stop',red_light:'stop',stopped_car:'stop',depart:'depart',move:'depart',green_light:'depart',green_approach:'depart',conflict:'clear_and_progress',control:'clear_and_progress'};
 const wording={stop:'Stop',depart:'Progress',clear_and_progress:'Clear + progress'};
-const channels=['Narrow','Wide','Paired'];
+const LAYOUTS=[['center','Front center'],['forward_three','Three forward'],['forward_plus_rear','Forward + rear pair'],['all_seven','All seven']];
+const GOVERNOR_BASES=['Scarab','Springbok'];
+const yielding=(base,layout)=>base+' + BEV Yield ('+layout+')';
+const GOVERNOR_MODELS=GOVERNOR_BASES.flatMap(b=>[b,yielding(b,'center'),yielding(b,'forward_three'),yielding(b,'all_seven')]);
 const clip=el('clip');
 const hidden=new Set([BASE,STILL]);
 const entries=new Map();
@@ -181,6 +184,44 @@ function svgTag(parent,type,props,label){
   if(label!==undefined)node.textContent=label;
   parent.append(node);return node;
 }
+function addTable(parent,cols,rows){
+  const wrap=make('div','',parent);wrap.className='tablewrap';
+  const table=make('table','',wrap),head=table.createTHead().insertRow();
+  for(const c of cols)make('th',c,head);
+  const body=table.createTBody();
+  for(const r of rows){
+    const row=body.insertRow();
+    for(const v of r)row.insertCell().textContent=v;
+  }
+}
+const highlightCell={
+  stop:x=>fmt(x.ade_m)+' m ('+x.stop+'/'+x.n+')',
+  depart:x=>x.depart+'/'+x.n+' ('+fmt(x.ade_m)+' m)',
+  depart_still:x=>x.depart+'/'+x.n+' ('+x.predicted_still+' still)',
+  clear_and_progress:x=>x.clear_and_progress+'/'+x.n+' ('+fmt(x.ade_m)+' m)',
+  ade:x=>fmt(x.ade_m)+' m ('+x.predicted_still+'/'+x.n+' still)'};
+function highlightRows(rows,groups,highlights){
+  return rows.map(name=>[name,...groups.map(([group,kind])=>{
+    const x=highlights[group]?.[name];
+    return x?highlightCell[kind](x):'—';
+  })]);
+}
+function conflictText(cb){
+  const {forward_three:front,all_seven:all}=cb.pooled;
+  const gain=100*(all.matched_observations-front.matched_observations)/all.gt_observations;
+  const extra=cb.cases.filter(c=>c.first_fwd3===null&&c.first_all7!==null).map(c=>c.case+' ('+fmt(-c.first_all7,1)+' s before the decision)');
+  return 'All seven cameras change ring recall by '+(gain<0?'−':'+')+fmt(Math.abs(gain),1)+' percentage points over the three forward cameras. '+
+    (extra.length?'They match a conflicting actor that the forward cameras never match in '+extra.join(', ')+'.':'They match no conflicting actor that the forward cameras miss.');
+}
+function governorText(groups){
+  const passes=(group,name)=>groups[group][name].clear_and_progress;
+  const line=(group,base)=>base+' passes '+passes(group,base)+'/'+groups[group][base].n+' alone, '+passes(group,yielding(base,'center'))+' with the front camera, '+
+    passes(group,yielding(base,'forward_three'))+' with three forward cameras and '+passes(group,yielding(base,'all_seven'))+' with all seven.';
+  const same=GOVERNOR_BASES.every(b=>['conflict','control'].every(g=>passes(g,yielding(b,'center'))===passes(g,yielding(b,'all_seven'))));
+  return 'E/conflict: '+GOVERNOR_BASES.map(b=>line('conflict',b)).join(' ')+' E/control: '+GOVERNOR_BASES.map(b=>line('control',b)).join(' ')+
+    (same?' The front camera alone gives the same pass counts as all seven.':'');
+}
+const boundStatus=(seen,limit)=>seen>limit?'EXCEEDS STATIC':'WITHIN BOUND';
 function roundScale(n){
   const base=10**Math.floor(Math.log10(n));
   return [1,1.5,2,2.5,3,4,5,6,8,10].find(k=>base*k>=n)*base;
@@ -474,7 +515,7 @@ if(typeof RESEARCH!=='undefined' && RESEARCH && el('researchSection')){
   const secEl=el('researchSection');
   secEl.hidden=false;
   make('h2','Follow-up studies & ablations',secEl);
-  make('p','Offline diagnostic and modeling extensions evaluated against the same sealed C (32), E (61), and S (32) splits without modifying any original receipts or ground-truth files.',secEl);
+  make('p','Offline diagnostic and modeling extensions evaluated against the same sealed C (32), E (61), and S (32) splits without modifying any original receipts or ground-truth files. The Argoverse 2 inputs of the driving networks, the probes and the students have limited-range brightness (see “How the reference paths were built”).',secEl);
 
   if(RESEARCH.reports?.length){
     const bar=make('div','',secEl);bar.className='research-links';
@@ -486,22 +527,13 @@ if(typeof RESEARCH!=='undefined' && RESEARCH && el('researchSection')){
     }
   }
 
-  const addTable=(parent,cols,rows)=>{
-    const wrap=make('div','',parent);wrap.className='tablewrap';
-    const tbl=make('table','',wrap),hd=tbl.createTHead().insertRow();
-    for(const c of cols)make('th',c,hd);
-    const tb=tbl.createTBody();
-    for(const r of rows){
-      const tr=tb.insertRow();
-      for(const v of r)tr.insertCell().textContent=v;
-    }
-  };
-
   if(RESEARCH.stopAudit){
     const card=make('div','',secEl);card.className='research-card';
     make('h3','1. Stop & red-light root cause + internal ONNX heads',card);
-    make('p','Scarab already detects stopped leads (lead_prob 0.993–1.000 on S08/S15/S17/S24), but predicts the lead continuing forward while meta.brake_press stays low (0.01–0.16). On AV2 inputs, the wide view is monochrome and 4/11 S/red_light signals sit outside the narrow color crop.',card);
     const hc=RESEARCH.stopAudit.headsCases;
+    const braking=['S08','S15','S17','S24'].filter(k=>hc?.[k]?.scarab).map(k=>fmt(hc[k].scarab.meta_brake_press_0_2_4[0])+' on '+k).join(', ');
+    const moving=['S08','S15','S17','S24'].filter(k=>hc?.[k]?.scarab&&hc[k].lead_mps!=null).map(k=>fmt(hc[k].lead_mps,1)+' m/s on '+k).join(', ');
+    make('p','Scarab already detects the lead vehicle (lead_prob 0.993–1.000 on S08/S15/S17/S24), but predicts it continuing forward.'+(moving?' Each lead was still moving at the last input: '+moving+'.':'')+(braking?' At the last input, meta.brake_press is '+braking+'.':'')+' On AV2 inputs, the wide view is monochrome and 4/11 S/red_light signals sit outside the narrow color crop.',card);
     if(hc && Object.keys(hc).length){
       const hrows=[];
       for(const [cid,info] of Object.entries(hc)){
@@ -518,19 +550,7 @@ if(typeof RESEARCH!=='undefined' && RESEARCH && el('researchSection')){
     make('p','Lightweight linear/MLP probes fit strictly on disjoint AV2 train/ clips (zero overlap with C, E, S, or R01–R20) and calibrated on probe_dev only. Confirms stop/decel intent is linearly readable from Scarab’s frozen 512-d hidden state.',card);
     const pmodels=['Scarab','Springbok','Scarab + Linear(hidden+parsed)','Scarab + Moving Linear(hidden_512)','Scarab + Moving Linear(hidden+parsed)'];
     const pgroups=[['E/stop','stop'],['S/stop','stop'],['S/red_light','stop'],['E/depart','depart'],['C/fixed','ade']];
-    const prows=[];
-    for(const m of pmodels){
-      const row=[m];
-      for(const [gk,kind] of pgroups){
-        const v=pr.highlights[gk]?.[m];
-        if(!v){row.push('—');continue;}
-        if(kind==='stop')row.push(fmt(v.ade_m)+' m ('+v.stop+'/'+v.n+')');
-        else if(kind==='depart')row.push(v.depart+'/'+v.n+' ('+fmt(v.ade_m)+' m)');
-        else row.push(fmt(v.ade_m)+' m ('+v.predicted_still+'/'+v.n+' still)');
-      }
-      prows.push(row);
-    }
-    addTable(card,['Model','E/stop (ADE, pass)','S/stop (ADE, pass)','S/red_light (ADE, pass)','E/depart (pass, ADE)','C/fixed (ADE, still)'],prows);
+    addTable(card,['Model','E/stop (ADE, pass)','S/stop (ADE, pass)','S/red_light (ADE, pass)','E/depart (pass, ADE)','C/fixed (ADE, still)'],highlightRows(pmodels,pgroups,pr.highlights));
   }
 
   if(RESEARCH.structuredIntent){
@@ -538,29 +558,16 @@ if(typeof RESEARCH!=='undefined' && RESEARCH && el('researchSection')){
     make('h3','3. 125-case blind VLM hybrids: structured intent (STOP / DEPART / YIELD / CRUISE)',card);
     make('p','Zero-API-cost blind Gemini pass predicting discrete intent, stopping distance, and decel directly from past-only cards, compared against standalone openpilot and prior coordinate-only VLM hybrids.',card);
     const smodels=['Scarab','Springbok','Scarab + Intent STOP (1.5)','Scarab + Intent STOP+YIELD (dist)','Springbok + Intent STOP (1.5)','Springbok + Intent STOP+YIELD (dist)','Scarab + Gemini STOP (coord 1.5)','Scarab + ChatGPT STOP (coord 1.5)'];
-    const sgroups=[['E/stop','stop'],['S/stop','stop'],['S/red_light','stop'],['E/depart','depart'],['E/conflict','cp'],['C/fixed','ade']];
-    const srows=[];
-    for(const m of smodels){
-      const row=[m];
-      for(const [gk,kind] of sgroups){
-        const v=si.highlights[gk]?.[m];
-        if(!v){row.push('—');continue;}
-        if(kind==='stop')row.push(fmt(v.ade_m)+' m ('+v.stop+'/'+v.n+')');
-        else if(kind==='depart')row.push(v.depart+'/'+v.n+' ('+v.predicted_still+' still)');
-        else if(kind==='cp')row.push(v.clear_and_progress+'/'+v.n+' ('+fmt(v.ade_m)+' m)');
-        else row.push(fmt(v.ade_m)+' m ('+v.predicted_still+'/'+v.n+' still)');
-      }
-      srows.push(row);
-    }
-    addTable(card,['Model','E/stop','S/stop','S/red_light','E/depart','E/conflict','C/fixed'],srows);
+    const sgroups=[['E/stop','stop'],['S/stop','stop'],['S/red_light','stop'],['E/depart','depart_still'],['E/conflict','clear_and_progress'],['C/fixed','ade']];
+    addTable(card,['Model','E/stop','S/stop','S/red_light','E/depart','E/conflict','C/fixed'],highlightRows(smodels,sgroups,si.highlights));
   }
 
   if(RESEARCH.conflictBev){
     const cb=RESEARCH.conflictBev,card=make('div','',secEl);card.className='research-card';
     make('h3','4. 360° surround BEV sidecar on E/conflict ('+cb.cases_count+' AV2 scenes, 10 Hz)',card);
-    make('p','Passive YOLOX-S ground-plane BEV tracking over [−2.0 s, 0.0 s] across all 12 E/conflict clips. Side/rear cameras add +24.0 pp 360° ring recall over forward-three and catch rear-closing E59 2.0 s early.',card);
+    make('p','Passive YOLOX-S ground-plane BEV tracking over [−2.0 s, 0.0 s] across all '+cb.cases_count+' E/conflict clips. '+conflictText(cb),card);
     const brows=[];
-    for(const [id,lbl] of [['center','Front center'],['forward_three','Three forward'],['forward_plus_rear','Forward + rear'],['all_seven','All seven']]){
+    for(const [id,lbl] of LAYOUTS){
       const x=cb.pooled[id];
       brows.push([lbl,fmt(100*x.recall,1)+'% ('+x.matched_observations+'/'+x.gt_observations+')',x.median_loc_error_m===null?'—':fmt(x.median_loc_error_m)+' m',x.conflict_sweeps_matched+'/'+x.conflict_sweeps_present,x.conflict_cases_detected+'/'+cb.cases_count,x.window_alerts_total+' ('+x.window_non_forward_alerts+' nf)']);
     }
@@ -582,19 +589,7 @@ if(typeof RESEARCH!=='undefined' && RESEARCH && el('researchSection')){
     addTable(card,['Variant','Dim / Params','CPU latency','Dev AUC','E AUC (all/mov)','S AUC','C slow AUC'],rrows);
     const vmodels=['Scarab','Springbok','Scarab + Probe-'+spN+' (Moving)','Springbok + Probe-'+spN+' (Moving)','Scarab + '+v2N+' Moving Linear(h+p)','Scarab + 20Hz RGB-Narrow CNN Only','Scarab + 20Hz RGB-Narrow Student','Scarab + 20Hz RGB-UpperFOV Student'];
     const vgroups=[['E/stop','stop'],['S/stop','stop'],['S/red_light','stop'],['E/depart','depart'],['C/fixed','ade']];
-    const vrows=[];
-    for(const m of vmodels){
-      const row=[m];
-      for(const [gk,kind] of vgroups){
-        const x=sv.highlights[gk]?.[m];
-        if(!x){row.push('—');continue;}
-        if(kind==='stop')row.push(fmt(x.ade_m)+' m ('+x.stop+'/'+x.n+')');
-        else if(kind==='depart')row.push(x.depart+'/'+x.n+' ('+fmt(x.ade_m)+' m)');
-        else row.push(fmt(x.ade_m)+' m ('+x.predicted_still+'/'+x.n+' still)');
-      }
-      vrows.push(row);
-    }
-    addTable(card,['Model','E/stop','S/stop','S/red_light','E/depart','C/fixed'],vrows);
+    addTable(card,['Model','E/stop','S/stop','S/red_light','E/depart','C/fixed'],highlightRows(vmodels,vgroups,sv.highlights));
   }
 
   if(RESEARCH.fusionAblation){
@@ -602,30 +597,16 @@ if(typeof RESEARCH!=='undefined' && RESEARCH && el('researchSection')){
     make('h3','6. Probe + Structured VLM agreement fusion ('+fa.total_cases+' cases)',card);
     make('p','A priori moving-only gating combining Scarab’s 20 Hz probe with blind structured VLM intent (zero test-set tuning). Cuts false stills on C/fixed while keeping E/depart and E/green_light protected.',card);
     const fmodels=['Scarab','Springbok','Scarab + VLM Moving-Only','Scarab + Probe + VLM Agree','Scarab + Probe + VLM Soft','Springbok + VLM Moving-Only','Springbok + Probe + VLM Agree','Springbok + Probe + VLM Soft'];
-    const fgroups=[['E/stop','stop'],['S/stop','stop'],['S/red_light','stop'],['E/depart','depart'],['E/conflict','cp'],['E/control','cp'],['C/fixed','ade']];
-    const frows=[];
-    for(const m of fmodels){
-      const row=[m];
-      for(const [gk,kind] of fgroups){
-        const x=fa.highlights[gk]?.[m];
-        if(!x){row.push('—');continue;}
-        if(kind==='stop')row.push(fmt(x.ade_m)+' m ('+x.stop+'/'+x.n+')');
-        else if(kind==='depart')row.push(x.depart+'/'+x.n+' ('+x.predicted_still+' still)');
-        else if(kind==='cp')row.push(x.clear_and_progress+'/'+x.n+' ('+fmt(x.ade_m)+' m)');
-        else row.push(fmt(x.ade_m)+' m ('+x.predicted_still+'/'+x.n+' still)');
-      }
-      frows.push(row);
-    }
-    addTable(card,['Model','E/stop','S/stop','S/red_light','E/depart','E/conflict','E/control','C/fixed'],frows);
+    const fgroups=[['E/stop','stop'],['S/stop','stop'],['S/red_light','stop'],['E/depart','depart_still'],['E/conflict','clear_and_progress'],['E/control','clear_and_progress'],['C/fixed','ade']];
+    addTable(card,['Model','E/stop','S/stop','S/red_light','E/depart','E/conflict','E/control','C/fixed'],highlightRows(fmodels,fgroups,fa.highlights));
   }
 
   if(RESEARCH.bevGovernor){
     const bg=RESEARCH.bevGovernor,card=make('div','',secEl);card.className='research-card';
     make('h3','7. Zero-VLM 360° BEV Corridor-TTC yield governor (E/conflict + E/control)',card);
-    make('p','Purely kinematic yield governor using confirmed bev.py tracks (zero VLM, zero learned weights). Lifts E/conflict clear+progress on both Scarab and Springbok while keeping E/control 8/8 regression-free.',card);
-    const gmodels=['Scarab','Scarab + BEV Yield (center)','Scarab + BEV Yield (forward_three)','Scarab + BEV Yield (all_seven)','Springbok','Springbok + BEV Yield (center)','Springbok + BEV Yield (forward_three)','Springbok + BEV Yield (all_seven)'];
+    make('p','Purely kinematic yield governor using confirmed bev.py tracks (zero VLM, zero learned weights). '+governorText(bg.groups),card);
     const grows=[];
-    for(const m of gmodels){
+    for(const m of GOVERNOR_MODELS){
       const c=bg.groups.conflict?.[m],t=bg.groups.control?.[m];
       if(!c||!t)continue;
       grows.push([m,c.clear_and_progress+'/'+c.n,fmt(c.ade_m)+' m',fmt(c.endpoint_m)+' m',t.clear_and_progress+'/'+t.n,fmt(t.ade_m)+' m',t.predicted_still+'/'+t.n]);
@@ -637,6 +618,8 @@ if(typeof RESEARCH!=='undefined' && RESEARCH && el('researchSection')){
     const cs=RESEARCH.closedLoopSim,card=make('div','',secEl);card.className='research-card';
     make('h3','8. Original simulator benchmark · 25 development cases',card);
     make('p','This historical comparison used simulator-provided vehicle positions for the DAgger models. All 25 scenarios were inspected during development. See the camera study for the separate holdout and camera-derived tracks.',card);
+    make('p','stock_scarab and hybrid_v1 are not valid openpilot baselines. Their images had the wrong field of view, horizon and camera height for the network, so these rows say nothing about how openpilot drives. T04 is labeled a left turn but its route goes straight, so the turn group has four real turns. Every policy passed T04. It was the only turn case that stock_scarab and hybrid_v1 passed, which leaves both at 0 of 4 real turns.',card);
+    const invalid=['stock_scarab','hybrid_v1'];
     if(cs.videos?.length){
       const vbar=make('p','',card);vbar.className='lineup';
       for(const v of cs.videos){
@@ -647,7 +630,7 @@ if(typeof RESEARCH!=='undefined' && RESEARCH && el('researchSection')){
     const srows=[];
     for(const pname of order){
       const s=cs.overall?.[pname];if(!s)continue;
-      srows.push([pname,s.full_pass+'/'+s.n+' ('+fmt(s.full_pass_pct,1)+'%)',fmt(s.mean_completion_pct,1)+'%',String(s.collisions),String(s.red_light_runs),String(s.stop_sign_misses),String(s.off_road),String(s.timeouts),fmt(s.mean_step_ms,2)+' ms']);
+      srows.push([pname+(invalid.includes(pname)?' (invalid baseline)':''),s.full_pass+'/'+s.n+' ('+fmt(s.full_pass_pct,1)+'%)',fmt(s.mean_completion_pct,1)+'%',String(s.collisions),String(s.red_light_runs),String(s.stop_sign_misses),String(s.off_road),String(s.timeouts),fmt(s.mean_step_ms,2)+' ms']);
     }
     addTable(card,['Policy','Pass','Comp %','Col','Red','Stop miss','Off-road','Timeout','Step ms'],srows);
   }
@@ -660,9 +643,9 @@ if(typeof RESEARCH!=='undefined' && RESEARCH && el('researchSection')){
       const lt=fs.longitudinal.totals,sc=fs.longitudinal.static_opendbc_constants;
       addTable(card,['Metric','Observed (50 segments)','Static opendbc bound','Status'],[
         ['Valid CAN updates',lt.valid_updates.toLocaleString(),'—','PASSIVE'],
-        ['Cruise_Throttle max',String(lt.throttle_max_obs),String(sc.THROTTLE_MAX),'EXCEEDS STATIC'],
-        ['Cruise_RPM max',String(lt.rpm_max_obs),String(sc.RPM_MAX),'WITHIN BOUND'],
-        ['Brake_Pressure max (active)',String(lt.brake_max_obs),String(sc.BRAKE_MAX),'0 ACTIVE BRAKE'],
+        ['Cruise_Throttle max',String(lt.throttle_max_obs),String(sc.THROTTLE_MAX),boundStatus(lt.throttle_max_obs,sc.THROTTLE_MAX)],
+        ['Cruise_RPM max',String(lt.rpm_max_obs),String(sc.RPM_MAX),boundStatus(lt.rpm_max_obs,sc.RPM_MAX)],
+        ['Brake_Pressure max (active)',String(lt.brake_max_obs),String(sc.BRAKE_MAX),lt.brake_active_updates+' ACTIVE BRAKE'],
         ['FCW / AEB nonzero / PCB_Off',lt.fcw_updates+' / '+lt.aeb_nonzero_updates+' / '+lt.pcb_off_updates,'—','UNPROVEN COEXIST'],
       ]);
     }
@@ -688,7 +671,7 @@ if(typeof RESEARCH!=='undefined' && RESEARCH && el('researchSection')){
     }
     if(RESEARCH.shadowLab){
       const sl=RESEARCH.shadowLab;
-      make('p','Offline replay covered '+sl.total_events+' recorded urban clips. There were '+sl.brake_disagree_n+' brake/stop disagreements ('+fmt(sl.brake_disagree_pct,1)+'%), '+sl.rgb_disagree_n+' stop estimates that shifted by at least 0.35 when Scarab features were removed ('+fmt(sl.rgb_disagree_pct,1)+'%). Camera alerts occurred on '+sl.bev_alert_clips+' of '+sl.bev_available+' clips with surround coverage. The review rule identified '+sl.scarab_miss_flagged+'/'+sl.scarab_miss_total+' Scarab stop misses (post-hoc).',card);
+      make('p','Offline replay covered '+sl.total_events+' recorded urban clips. There were '+sl.brake_disagree_n+' brake/stop disagreements ('+fmt(sl.brake_disagree_pct,1)+'%), '+sl.ablation_changed_n+' stop estimates that shifted by at least 0.35 when Scarab features were removed ('+fmt(sl.ablation_changed_pct,1)+'%). Camera alerts occurred on '+sl.bev_alert_clips+' of '+sl.bev_available+' clips with surround coverage. The review rule identified '+sl.scarab_miss_flagged+'/'+sl.scarab_miss_total+' Scarab stop misses (post-hoc).',card);
       addTable(card,['Top mined case','Panel','Score','E2E p_stop','RGB p_stop','Scarab last','BEV alerts'],sl.top_5.map(e=>[e.case,e.study+'/'+e.panel,fmt(e.divergence_score,2),fmt(e.e2e_p_stop,2),fmt(e.e2e_p_stop_rgb_only,2),fmt(e.scarab_last_step_m,2)+' m',e.bev_alert_count==null?'n/a':String(e.bev_alert_count)]));
     }
   }

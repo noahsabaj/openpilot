@@ -11,34 +11,22 @@ Advisory offline research only; never modifies sealed study receipts or outputs.
 from __future__ import annotations
 
 import json
-from pathlib import Path
-import sys
 import time
 
 import cv2
 import numpy as np
-import pyarrow.feather as ft
-from scipy.spatial.transform import Rotation
 
-ADV = Path(__file__).resolve().parents[1]
-if str(ADV) not in sys.path:
-  sys.path.insert(0, str(ADV))
-
-from openpilot.tools.surround_lab.av2_score import LAYOUTS
-from openpilot.tools.surround_lab.bev import (
-  FORWARD_ROLES,
-  BevTracker,
-  evaluate_sidecar,
-  fuse_detections,
-  lift_frame,
-)
+from openpilot.tools.surround_lab.av2_score import LAYOUTS, sweeps as load_sweeps
+from openpilot.tools.surround_lab.bev import FORWARD_ROLES
 from openpilot.tools.surround_lab.detector import Detector
 from openpilot.tools.surround_lab.rig import load_rig
-from openpilot.tools.trajectory_lab.challenge import signal_tests
-from openpilot.tools.trajectory_lab.compare import HORIZONS, metrics, summarize, xy
+from openpilot.tools.surround_lab.scoring import iter_tracks
+from openpilot.tools.trajectory_lab.compare import xy
 from openpilot.tools.trajectory_lab.events import Scene
 
+from study import suite
 from study.conflict_bev import (
+  METHOD,
   OUT,
   RAW,
   WEIGHTS,
@@ -49,6 +37,14 @@ from study.conflict_bev import (
   run_detections,
 )
 from study.structured_intent_eval import brake_along_polyline
+
+
+PASSES = ('clear', 'progress', 'clear_and_progress', 'depart')
+NOTE = METHOD + (
+  ' A weak track no longer hides a later well-confirmed one. Superseded `E/conflict` clear+progress: Scarab 9, and 10 with every Yield '
+  'layout; Springbok 10, and 11 with every Yield layout. Superseded `E/control` ADE with all seven cameras and Yield: Scarab 4.89 m, '
+  'Springbok 3.40 m.'
+)
 
 
 def _sample_polyline_flu(plan_flu, t_grid):
@@ -64,7 +60,7 @@ def bev_corridor_ttc(tracks, plan_flu, *, corridor_half_width_m=1.05, max_horizo
   Guards against three monocular flat-ground failure modes:
     1. Strictly ahead of front bumper (tr.x > 1.5 m) so rear-following vehicles never trigger braking.
     2. True lane corridor half-width (~1.05 m + actor half-width) so sidewalk pedestrians are not grabbed.
-    3. Suppresses noisy velocity extrapolation from distant multi-lane tracks (|y| > 4.0 m or hits < 5).
+    3. Ignores tracks with |y| > 4.5 m and fewer than 6 hits, and extrapolates velocity only from 5 hits.
   """
   t_grid = np.arange(0.2, max_horizon_s + 1e-6, 0.2)
   ego_pts = _sample_polyline_flu(plan_flu, t_grid)
@@ -124,27 +120,25 @@ def bev_corridor_ttc(tracks, plan_flu, *, corridor_half_width_m=1.05, max_horizo
 
 
 def apply_bev_governor(base_xy, tracks, *, mode='ttc_yield'):
-  """Apply purely kinematic BEV yield braking when a confirmed forward track threatens the planned corridor."""
+  """Apply purely kinematic BEV yield braking when a confirmed forward track threatens the planned corridor.
+
+  Returns the path and the risk it brakes for, or None if the path is unchanged.
+  """
   p = xy(base_xy)
   v0 = float(np.linalg.norm(p[0]))
   if v0 < 1.5:
-    return p.copy(), []
-  plan_flu = _plan_to_ego_flu(p)
-  risks = bev_corridor_ttc(tracks, plan_flu)
-  if not risks:
-    return p.copy(), []
-
-  top = risks[0]
-  ttc = top['ttc_s']
+    return p.copy(), None
   # Require well-confirmed track (hits >= 4) before intervening in open-loop trajectory.
-  if top['hits'] < 4:
-    return p.copy(), risks
+  top = next((r for r in bev_corridor_ttc(tracks, _plan_to_ego_flu(p)) if r['hits'] >= 4), None)
+  if top is None:
+    return p.copy(), None
+  ttc = top['ttc_s']
 
   if mode == 'ttc_yield':
     # Purely kinematic gentle yield: slow smoothly to let conflict clear while preserving progress.
     a_yield = float(np.clip(1.8 / max(ttc, 1.0), 0.6, 1.5))
     v_floor = max(2.0, 0.55 * v0)
-    return brake_along_polyline(p, a_yield, min_speed_mps=v_floor), risks
+    return brake_along_polyline(p, a_yield, min_speed_mps=v_floor), top
 
   if mode == 'ttc_brake_harder':
     # Stronger kinematic braking (allows full stop if obstacle is stopped directly in-lane ahead).
@@ -152,58 +146,12 @@ def apply_bev_governor(base_xy, tracks, *, mode='ttc_yield'):
     if is_ahead_stopped and top['x_m'] <= max(22.0, 2.5 * v0):
       stop_d = max(3.5, top['x_m'] - 5.0)
       a_req = float(np.clip(0.5 * v0 * v0 / stop_d, 1.0, 2.4))
-      return brake_along_polyline(p, a_req, min_speed_mps=0.0), risks
+      return brake_along_polyline(p, a_req, min_speed_mps=0.0), top
     a_req = float(np.clip(2.6 / max(ttc, 0.9), 0.9, 2.2))
     v_floor = max(1.2, 0.35 * v0)
-    return brake_along_polyline(p, a_req, min_speed_mps=v_floor), risks
+    return brake_along_polyline(p, a_req, min_speed_mps=v_floor), top
 
   raise ValueError(mode)
-
-
-def track_t0(case_id, rec, rig_path, boxes_payload, allowed_roles):
-  folder = RAW / rec
-  cameras = load_rig(rig_path)
-  sub_cams = {k: v for k, v in cameras.items() if k in allowed_roles}
-  pose_rows = ft.read_table(folder / 'city_SE3_egovehicle.feather').to_pylist()
-  pose_ts = np.asarray([int(r['timestamp_ns']) for r in pose_rows])
-  pose_r = [Rotation.from_quat([r['qx'], r['qy'], r['qz'], r['qw']]).as_matrix() for r in pose_rows]
-  pose_t = [np.array([r['tx_m'], r['ty_m'], r['tz_m']], dtype=float) for r in pose_rows]
-
-  tracker = BevTracker(min_hits=2, max_misses=3)
-  ego_tracks = []
-  ego_vx = 0.0
-  prev_pose = None
-  for fr in boxes_payload['frames']:
-    ts = int(fr['ref_ns'])
-    pkt = {r.name: fr['cameras'][r.name] for r in sub_cams if r.name in fr['cameras']}
-    fused = fuse_detections(lift_frame(sub_cams, pkt, min_score=0.35))
-    pi = int(np.argmin(np.abs(pose_ts - ts)))
-    wr, wt = pose_r[pi], pose_t[pi]
-    if prev_pose is not None:
-      dt = (ts - prev_pose[0]) * 1e-9
-      if dt > 1e-3:
-        ego_vx = float((wr.T @ (wt - prev_pose[1]))[0] / dt)
-    prev_pose = (ts, wt)
-    ego_tracks = tracker.step(ts, fused, ego_pose=(wr, wt))
-  return ego_tracks, ego_vx
-
-
-def _eval_row(path, truth, actors):
-  row = metrics(path, truth)
-  last = float(np.linalg.norm(path[4] - path[3]))
-  row['predicted_still'] = bool(last <= 1.0)
-  row.update(signal_tests(path, truth, actors))
-  row['end_dx_m'] = float(path[4, 0] - truth[4, 0])
-  return row
-
-
-def _summarize(rows):
-  s = summarize(rows)
-  s['predicted_still'] = sum(r['predicted_still'] for r in rows)
-  for k in ('clear', 'progress', 'clear_and_progress', 'depart'):
-    s[k] = sum(r[k] for r in rows)
-  s['median_end_dx_m'] = round(float(np.median([r['end_dx_m'] for r in rows])), 3)
-  return s
 
 
 def render_markdown(rep):
@@ -212,6 +160,8 @@ def render_markdown(rep):
     '',
     'Tests a purely kinematic, zero-VLM yield governor driven solely by `bev.py` confirmed tracks over ',
     '`[-2.0 s, 0.0 s]` (10 Hz) on **all 12 `E/conflict`** scenes and **all 8 `E/control`** false-positive safety scenes.',
+    '',
+    NOTE,
     '',
   ]
   for group in ('conflict', 'control'):
@@ -232,7 +182,7 @@ def render_markdown(rep):
   lines += [
     '## Per-Case Governor Triggers (`all_seven`, `ttc_yield` vs Scarab)',
     '',
-    '| Case | Group | Scarab Base (`clear+prog`) | Scarab + BEV Yield (`clear+prog`) | Top BEV Risk (`tag`, `TTC`, `x, y`) |',
+    '| Case | Group | Scarab Base (`clear+prog`) | Scarab + BEV Yield (`clear+prog`) | BEV Risk Braked For (`tag`, `TTC`, `x, y`) |',
     '|---|---|---|---|---|',
   ]
   for row in rep['per_case']:
@@ -246,15 +196,15 @@ def render_markdown(rep):
     g_s = 'Pass' if row['scarab_gov_all7_cp'] else 'Miss'
     lines.append(f"| `{row['case']}` | `{row['group']}` | {b_s} | {g_s} | {rstr} |")
   lines.append('')
-  return '\n'.join(lines)
+  return lines
 
 
 def main():
   cv2.setNumThreads(1)
   t0 = time.time()
-  sel_e = json.loads((ADV / 'study/selection.json').read_text())
-  idx_e = json.loads((ADV / 'study/task/sealed/index.json').read_text())
-  trajs_e = {t['case']: t for t in json.loads((ADV / 'study/results/trajectories.json').read_text())}
+  sel_e = json.loads((suite.ADV / 'study/selection.json').read_text())
+  idx_e = json.loads((suite.ADV / 'study/task/sealed/index.json').read_text())
+  trajs_e = {t['case']: t for t in json.loads((suite.ADV / 'study/results/trajectories.json').read_text())}
   targets = [(k, v['group'], v['record'], int(idx_e[k]['stamp'])) for k, v in sorted(sel_e.items()) if v['group'] in ('conflict', 'control')]
   assert len(targets) == 20, f'expected 12 conflict + 8 control, got {len(targets)}'
 
@@ -283,23 +233,25 @@ def main():
     sc_base = xy(trow['forecasts']['Scarab'])
     sp_base = xy(trow['forecasts']['Springbok'])
 
+    cameras = load_rig(rig_p)
+    poses, _ = load_sweeps(RAW / rec)
     tracks_by_layout = {}
     for lid in eval_layouts:
-      tracks_by_layout[lid], _ = track_t0(k, rec, rig_p, boxes, LAYOUTS[lid])
+      *_, (_, _, tracks_by_layout[lid], _) = iter_tracks(cameras, poses, boxes['frames'], LAYOUTS[lid], stamp)
 
     preds = {'Scarab': sc_base, 'Springbok': sp_base}
-    risks_cache = {}
+    braked_for = None
     for bname, bxy in (('Scarab', sc_base), ('Springbok', sp_base)):
       for lid in eval_layouts:
         for mode, mlabel in (('ttc_yield', 'BEV Yield'), ('ttc_brake_harder', 'BEV Brake')):
           if lid != 'all_seven' and mode == 'ttc_brake_harder':
             continue
-          p_out, risks = apply_bev_governor(bxy, tracks_by_layout[lid], mode=mode)
+          p_out, risk = apply_bev_governor(bxy, tracks_by_layout[lid], mode=mode)
           preds[f'{bname} + {mlabel} ({lid})'] = p_out
           if bname == 'Scarab' and lid == 'all_seven' and mode == 'ttc_yield':
-            risks_cache['scarab_all7'] = risks
+            braked_for = risk
 
-    evals = {m: _eval_row(p, truth, actors) for m, p in preds.items()}
+    evals = {m: suite.score_path(p, truth, actors) for m, p in preds.items()}
     for m, ev in evals.items():
       rows.append({'case': k, 'group': grp, 'model': m, **ev})
     per_case.append(
@@ -310,7 +262,7 @@ def main():
         'scarab_gov_all7_cp': bool(evals['Scarab + BEV Yield (all_seven)']['clear_and_progress']),
         'springbok_base_cp': bool(evals['Springbok']['clear_and_progress']),
         'springbok_gov_all7_cp': bool(evals['Springbok + BEV Yield (all_seven)']['clear_and_progress']),
-        'top_risk_scarab_all7': risks_cache['scarab_all7'][0] if risks_cache['scarab_all7'] else None,
+        'top_risk_scarab_all7': braked_for,
       }
     )
 
@@ -328,17 +280,16 @@ def main():
   ]
   groups_out = {}
   for grp in ('conflict', 'control'):
-    groups_out[grp] = {m: _summarize([r for r in rows if r['group'] == grp and r['model'] == m]) for m in model_order}
+    groups_out[grp] = {m: suite.summarize_group([r for r in rows if r['group'] == grp and r['model'] == m], PASSES) for m in model_order}
 
   report = {
     'cases_count': len(targets),
     'groups': groups_out,
     'per_case': per_case,
+    'note': NOTE,
     'elapsed_s': round(time.time() - t0, 2),
   }
-  (OUT / 'bev-governor-report.json').write_text(json.dumps(report, indent=2, allow_nan=False) + '\n')
-  (OUT / 'bev-governor-report.md').write_text(render_markdown(report))
-  print(f'Wrote {OUT / "bev-governor-report.json"} and .md in {time.time() - t0:.1f}s', flush=True)
+  suite.write('bev-governor-report', report, render_markdown(report), OUT)
 
 
 if __name__ == '__main__':

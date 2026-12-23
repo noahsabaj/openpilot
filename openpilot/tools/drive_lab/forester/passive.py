@@ -11,7 +11,6 @@ import bz2
 import io
 import json
 import math
-import os
 import struct
 import sys
 from collections import Counter
@@ -24,17 +23,24 @@ from opendbc.car import structs
 from opendbc.car.carlog import carlog
 from opendbc.car.subaru.fingerprints import FW_VERSIONS
 
-from .corpus import PLATFORM, files, packets, recording
+from .corpus import (
+    LOW_SPEED_MPS,
+    PLATFORM,
+    Rejected,
+    check_new,
+    files,
+    outside_viewer,
+    packets,
+    recording,
+    stopped,
+    write_private,
+)
+from .corpus import check as require
 from .hardware import evidence, read_service
 
 MAX_RAW = 256 * 1024**2
 MAX_FILE = 128 * 1024**2
 WINDOW_NS = 50_000_000
-
-
-def require(value, reason):
-    if not value:
-        raise ValueError(reason)
 
 
 def local_path(p):
@@ -175,7 +181,7 @@ def validated(p, *, public=False):
             modes[mode] += 1
     require(modes and previous is not None, "missing interface or CAN evidence")
     # Verify a single immutable byte buffer. No URL, remote fallback or vehicle device is accepted.
-    ci, lr = recording(None, corpus=public, events=entries)
+    ci, lr = recording(entries, corpus=public)
     require(
         ci.CP.dashcamOnly
         and not ci.CP.alphaLongitudinalAvailable
@@ -220,13 +226,13 @@ def process(p, *, public=False, trace=False):
         v = float(state.vEgo)
         ang = float(state.steeringAngleDeg)
         require(math.isfinite(v) and math.isfinite(ang), "nonfinite observation")
-        standstill = bool(state.standstill) or v < 0.2
+        standstill = stopped(state)
         cruise = bool(state.cruiseState.enabled)
         steer = bool(state.stockLkas)
         fields = {
             "stock_steer": steer,
             "cruise": cruise,
-            "below_39mph_steer": steer and 0.2 <= v < 39 * 0.44704 and not standstill,
+            "below_39mph_steer": steer and v < LOW_SPEED_MPS and not standstill,
             "standstill_steer": steer and standstill,
             "fcw": state.stockFcw,
             "aeb": state.stockAeb,
@@ -326,9 +332,7 @@ def write_report(out, payload):
         print(encoded, end="")
         return
     out.parent.mkdir(parents=True, exist_ok=True)
-    require(not out.exists() and not out.is_symlink(), "output already exists")
-    with os.fdopen(os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as stream:
-        stream.write(encoded)
+    write_private(out, encoded)
 
 
 def main():
@@ -344,9 +348,10 @@ def main():
     args = p.parse_args()
     try:
         public = bool(args.public_corpus)
-        if args.out and (not public or args.trace):
-            viewer = (Path(__file__).resolve().parents[1] / "../../outputs/Drive-Lab").resolve()
-            require(not args.out.resolve().is_relative_to(viewer), "save traces and private data outside the browser viewer")
+        if args.out:
+            if not public or args.trace:
+                outside_viewer(args.out)
+            check_new(args.out)
         require(not (public and args.service_report), "service sheet must be paired with a local recording")
         service = read_service(args.service_report) if args.service_report else None
         inputs = [r for _, r in files(args.public_corpus)] if public else args.forester_rlog
@@ -360,6 +365,8 @@ def main():
         if args.trace:
             summary["segments_data"] = items
         write_report(args.out, summary)
+    except Rejected as exc:
+        p.exit(2, f"Rejected: {exc}.\n")
     except Exception as exc:
         # Omit paths, identifiers, payloads and decoder details even on a malformed recording.
         p.exit(

@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 import subprocess
+from collections import Counter
 from pathlib import Path
 
 import cv2
 
 from e2e_planner.causal import checksum
 
-from .aggregate import aggregate, check_episode, read, require
+from .aggregate import FAILURES, aggregate, check_episode, read, require
 
 ROOT = Path("experiments/run")
 SITE = Path("../../outputs/Drive-Lab")
@@ -44,6 +45,12 @@ def test_cohorts():
     for name in ("legacy", "holdout"):
         enroll(name, read(ROOT / name / "design.json")["scenes"])
     require(min(groups["holdout"]) >= 20000 and len(groups["holdout"]) == 140, "holdout not isolated")
+    for i in range(3):
+        enroll(f"crossing_training_{i}", read(ROOT / f"crossing-training/round{i}/scenes.json")["scenes"])
+    enroll("crossing_test", read(ROOT / "crossing-test/design.json")["scenes"])
+    require(min(groups["crossing_test"]) >= 20000 and len(groups["crossing_test"]) == 620, "crossing test not isolated")
+    if (ROOT / "conditions/protocol.json").exists():
+        enroll("conditions", [block["variants"][0] for block in read(ROOT / "conditions/protocol.json")["blocks"]])
     return {k: len(v) for k, v in groups.items()}
 
 
@@ -68,6 +75,40 @@ def verify_video(p, expected):
         return facts
     finally:
         reader.release()
+
+
+def verify_crossings():
+    """Recount the crossing test from its episodes. Reads files only, so it needs no simulator."""
+    root = ROOT / "crossing-test"
+    plan, results = read(root / "design.json"), read(root / "results.json")
+    stamp = checksum(root / "design.json")
+    published = RESULTS / "sim/crossings"
+    require(results["design"] == stamp == checksum(published / "design.json"), "crossing registration changed")
+    require(results == read(published / "results.json"), "published crossing results differ")
+    tables = {**results["groups"], "all_crossings": results["all_crossings"], "all_families": results["all_families"]}
+    scenes = {s["scenario_id"]: s for s in plan["scenes"]}
+    require(len(scenes) == len(plan["scenes"]), "duplicate crossing scene")
+    for name, model in plan["models"].items():
+        require(checksum(Path(model["path"])) == model["sha256"], "crossing model changed")
+        require({p.stem for p in (root / name).glob("*.json")} == set(scenes), "missing or unexpected crossing episodes")
+        totals = {group: Counter() for group in tables}
+        for sid, spec in scenes.items():
+            item = read(root / name / (sid + ".json"))
+            row = item["result"]
+            require(item["design"] == stamp and item["model"] == name, "crossing result from another design")
+            require(all(row[k] == spec[k] for k in ("scenario_id", "seed", "family")), "incorrect crossing scene")
+            require(row["full_pass"] == (row["arrived"] and not any(row[f] for f in FAILURES)), "invalid crossing pass")
+            # Crossings are named by walker, such as test-pause-000. General scenes are numbered by family.
+            kind = sid.split("-")[1]
+            for group in (row["family"], "all_families") if kind.isdigit() else (kind, "all_crossings"):
+                totals[group].update(n=1, passed=row["full_pass"], **{k: row[k] for k in FAILURES})
+        for group, count in totals.items():
+            require(all(tables[group][name][k] == count[k] for k in ("n", "passed", *FAILURES)), "crossing totals differ")
+    return dict(
+        design=stamp,
+        episodes=len(scenes) * len(plan["models"]),
+        model_sha256={name: model["sha256"] for name, model in plan["models"].items()},
+    )
 
 
 def validate_release():
@@ -168,6 +209,7 @@ def validate_release():
         supplemental["extra_seeds"] = len(seeds)
     payload = dict(
         supplemental=supplemental,
+        crossings=verify_crossings(),
         through_commit=subprocess.check_output(["git", "-C", "openpilot", "rev-parse", "HEAD"], text=True).strip(),
         cohorts=study,
         episodes=counts,

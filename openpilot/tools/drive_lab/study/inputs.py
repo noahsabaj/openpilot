@@ -1,7 +1,7 @@
-from data import DATA,listing,pool
+from data import STUDY,listing,pool
 import json, numpy as np
 from pathlib import Path
-records=json.loads(Path('selection.json').read_text())
+def load_records():return json.loads((STUDY/'selection.json').read_text())
 def get_record(rec):
  stamps={}
  for n in ('ring_front_center','stereo_front_left'):
@@ -16,12 +16,13 @@ def get_record(rec):
  assert min(np.diff(times))>0 and max(abs(t-times))<10e6
  return [[stamps['ring_front_center'][i],stamps['stereo_front_left'][k]]for i,k in zip(t,times,strict=True)]
 if __name__=='__main__':
+ records=load_records()
  dirs=sorted({rec['record'] for rec in records.values()})
  cal_files=[r+'calibration/'+f+'.feather'for r in dirs for f in ('intrinsics','egovehicle_SE3_sensor')]
  pool(cal_files)
  files=dict(zip(records,pool(list(records.values()),get_record),strict=True))
  print('Views matched',len(files),'recordings',flush=True)
- Path('input_files.json').write_text(json.dumps(files,indent=1))
+ (STUDY/'input_files.json').write_text(json.dumps(files,indent=1))
  targets=[p for source in files.values() for pair in source for p in pair]
  pool(targets,n=6)
  print('All media inputs ready',len(targets),flush=True)

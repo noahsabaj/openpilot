@@ -14,7 +14,7 @@ from pathlib import Path
 
 # Dispatch before importing either model runtime. Never mix the two capnp schema roots.
 if __name__ == "__main__" and any(arg.split("=")[0] in ("--forester-rlog", "--public-corpus") for arg in sys.argv[1:]):
-    home = Path(__file__).resolve().parents[1]
+    home = Path(__file__).absolute().parents[1]
     dbc = home / "opendbc-forester"
     exe = dbc / ".venv/bin/python"
     if not exe.is_file():
@@ -26,18 +26,22 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-ADV = Path(__file__).resolve().parents[1]
+ADV = Path(__file__).absolute().parents[1]
 if str(ADV) not in sys.path:
     sys.path.insert(0, str(ADV))
 
 from e2e_planner.causal import cached, checksum
 from e2e_planner.model import E2EUrbanPlanner
+from e2e_planner.train_offline import make_av2_route_vec
 
 PROBE_V1 = ADV / "study/probe"
 PROBE_V2 = ADV / "study/probe_v2"
 DEFAULT_CKPT = ADV / "e2e_planner/ckpt_offline_causal.pt"
 CONFLICT_BEV = ADV / "../../outputs/Drive-Lab/results/shadow/past-ring.json"
 DEFAULT_OUT = ADV / "../../outputs/Drive-Lab/results/shadow/shadow-events.jsonl"
+# The checkpoint holds one of three training seeds, but its dev_policy was calibrated on the average of all three.
+# These stop thresholds are calibrated on the single network's own development outputs, by checkpoint SHA-256.
+SINGLE_SEED_TAU = {"71b0ef8a0371e6357bb47269277d6a3266750d421ff1baa6162977fc6bd67279": 0.58}
 
 
 def _resize_one_chw(img_hwc: np.ndarray, size_hw: tuple[int, int]) -> torch.Tensor:
@@ -47,16 +51,14 @@ def _resize_one_chw(img_hwc: np.ndarray, size_hw: tuple[int, int]) -> torch.Tens
     return x
 
 
-def _make_route_vec(v0: float) -> torch.Tensor:
-    vec = np.zeros((1, 24), dtype=np.float32)
-    for j, ds in enumerate((5.0, 15.0, 30.0)):
-        vec[0, j * 4 + 0] = ds / 30.0
-        vec[0, j * 4 + 3] = 1.0
-    vec[0, 12] = 1.0
-    vec[0, 20] = float(np.clip(v0 / 15.0, 0.0, 2.5))
-    vec[0, 21] = float(np.clip(max(v0, 10.0) / 15.0, 0.0, 2.5))
-    vec[0, 22] = 1.5
-    return torch.from_numpy(vec)
+def stop_threshold(path: Path, policy: dict) -> float:
+    return SINGLE_SEED_TAU.get(checksum(path), float(policy.get("tau", 0.5)))
+
+
+def brake_disagreement(p_stop: float, tau: float, v0: float, scarab_last_step_m: float) -> bool:
+    """One model wants to stop while the other keeps going. Two models that both hold a stopped car agree."""
+    planner_stops = p_stop >= tau
+    return bool((planner_stops and v0 >= 1.5 and scarab_last_step_m > 2.5) or (not planner_stops and scarab_last_step_m <= 1.0))
 
 
 def _load_bev_alerts() -> dict[str, dict]:
@@ -90,7 +92,7 @@ def main():
     model.eval()
     sc_mean = np.asarray(ck["sc_mean"], dtype=np.float32)
     sc_std = np.asarray(ck["sc_std"], dtype=np.float32)
-    tau = float(ck.get("dev_policy", {}).get("tau", 0.5))
+    tau = stop_threshold(args.ckpt, ck.get("dev_policy", {}))
 
     z_feat = np.load(PROBE_V1 / "test_features.npz")
     z_rgb = np.load(PROBE_V2 / "test_rgb.npz")
@@ -113,7 +115,7 @@ def main():
             h_std = torch.from_numpy(((z_feat["hidden"][i] - sc_mean) / sc_std).astype(np.float32)).unsqueeze(0)
             img_n = _resize_one_chw(narrow[i], (64, 128))
             img_u = _resize_one_chw(upper[i], (48, 128))
-            route = _make_route_vec(v0)
+            route = torch.from_numpy(make_av2_route_vec(np.array([v0])))
 
             out_s = model(img_n, img_u, route, scarab_hidden=h_std, has_scarab=torch.ones(1))
             out_r = model(img_n, img_u, route, scarab_hidden=None, has_scarab=torch.zeros(1))
@@ -123,23 +125,20 @@ def main():
             decel = float(out_s["decel_mps2"].item())
             plan_xy = out_s["plan_xy"][0].numpy()
 
-            # Divergence flags (computed strictly from model outputs + BEV alerts, NOT ground truth!).
+            # Divergence flags (computed strictly from model outputs, NOT ground truth!).
             steer_div_m = float(abs(plan_xy[4, 1] - sc_xy[4, 1]))
             lon_div_m = float(abs(plan_xy[4, 0] - sc_xy[4, 0]))
-            sc_wants_go = sc_last > 2.5
-            e2e_wants_stop = p_stop >= tau and v0 >= 1.5
-            brake_disagree = bool((e2e_wants_stop and sc_wants_go) or ((not e2e_wants_stop) and sc_last <= 1.0))
-            rgb_vs_sc_disagree = bool(abs(p_stop - p_stop_rgb) >= 0.35)
-            bev = bev_map.get(cid, {"bev_alert_count": 0, "bev_min_ttc_s": None, "bev_roles": []})
+            brake_disagree = brake_disagreement(p_stop, tau, v0, sc_last)
+            ablation_changed = bool(abs(p_stop - p_stop_rgb) >= 0.35)
+            bev = bev_map.get(cid)
 
-            # Priority score for mining into DAgger / human shadow review queue.
+            # Priority score for mining into DAgger / human shadow review queue. Camera alerts are reported beside it and never
+            # added, because only some clips have camera coverage.
             score = (
                 (2.0 if brake_disagree else 0.0)
-                + (1.0 if rgb_vs_sc_disagree else 0.0)
+                + (1.0 if ablation_changed else 0.0)
                 + min(steer_div_m / 3.0, 2.0)
                 + min(lon_div_m / 18.0, 1.5)
-                + min(bev["bev_alert_count"] * 0.6, 1.8)
-                + (1.2 if (bev["bev_min_ttc_s"] is not None and bev["bev_min_ttc_s"] <= 3.0) else 0.0)
             )
             # Read targets only after every prediction and ranking field has been finalized.
             obs_xy = z_feat["obs_xy"][i].astype(np.float32)
@@ -160,11 +159,11 @@ def main():
                     "steer_div_5s_m": round(steer_div_m, 2),
                     "lon_div_5s_m": round(lon_div_m, 2),
                     "brake_disagree": brake_disagree,
-                    "rgb_vs_scarab_disagree": rgb_vs_sc_disagree,
-                    "bev_available": cid in bev_map,
-                    "bev_alert_kinds": bev.get("bev_kinds", []),
-                    "bev_alert_count": bev["bev_alert_count"] if cid in bev_map else None,
-                    "bev_min_ttc_s": bev["bev_min_ttc_s"],
+                    "scarab_ablation_changed": ablation_changed,
+                    "bev_available": bev is not None,
+                    "bev_alert_kinds": bev["bev_kinds"] if bev else [],
+                    "bev_alert_count": bev["bev_alert_count"] if bev else None,
+                    "bev_min_ttc_s": bev["bev_min_ttc_s"] if bev else None,
                     "divergence_score": round(float(score), 3),
                     "posthoc_obs_stopped": bool(obs_last <= 1.0),
                     "posthoc_gt_stop_miss_scarab": bool(obs_last <= 1.0 and sc_last > 2.5),

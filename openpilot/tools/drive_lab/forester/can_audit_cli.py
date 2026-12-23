@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import os
 import time
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
@@ -17,11 +16,14 @@ from pathlib import Path
 
 import numpy as np
 
-ADV = Path(__file__).resolve().parents[1]
-from .corpus import files, packets
-from .passive import validated, local_path
+from .corpus import LOW_SPEED_MPS, Rejected, check_new, files, outside_viewer, packets, stopped, workspace_root, write_private
+from .passive import local_path, validated
 
-LOW_SPEED_MPS = 39.0 * 0.44704  # 17.43456 m/s (39 mph Subaru EyeSight threshold)
+
+def steering_rate(last, t, ang):
+    """Absolute deg/s between two Steering_2 frames, each (time in ns, angle). None if they are not adjacent."""
+    dt = (t - last[0]) * 1e-9
+    return abs(ang - last[1]) / dt if 0.005 <= dt <= 0.10 else None
 
 
 def _audit_one(arg):
@@ -40,8 +42,8 @@ def _audit_one(arg):
     last_bus2_time = None
     last_set3 = None
     last_raw_req = None
-    prev_ang = None
     prev_t = None
+    last_steer = None
     sample_i = 0
 
     for t, frames in packets(lr):
@@ -59,6 +61,7 @@ def _audit_one(arg):
                         exact_mirrors += 1
         state = ci.update([(t, frames)])
         if not state.canValid:
+            last_steer = None
             continue
         c["valid"] += 1
         v = float(state.vEgo)
@@ -68,7 +71,7 @@ def _audit_one(arg):
         fault = int(bool(state.steerFaultPermanent or state.steerFaultTemporary or state.accFaulted))
         if last_set3 is not None:
             set3_table[f"req={last_raw_req},cruise={cruise},fault={fault},set3={last_set3}"] += 1
-        if state.standstill or v < 0.2:
+        if stopped(state):
             low_speed_lkas[f"standstill_req={lkas}"] += 1
         elif v < LOW_SPEED_MPS:
             low_speed_lkas[f"below39mph_req={lkas}"] += 1
@@ -82,18 +85,22 @@ def _audit_one(arg):
         if int(ci.CS.es_brake_msg["Cruise_Activated"]) and not cruise:
             c["brake_cruise_false_pos"] += 1
 
-        if prev_ang is not None and 0.005 <= (t - prev_t) * 1e-9 <= 0.10:
-            dt = (t - prev_t) * 1e-9
-            rate = abs(ang - prev_ang) / dt
+        # Steering_2 arrives at 50 Hz, half the update rate. Only its own arrivals carry a new angle.
+        if any(addr == 0x11A and bus == 0 for addr, _, bus in frames):
+            rate = steering_rate(last_steer, t, ang) if last_steer is not None else None
+            if lkas and rate is not None:
+                rates.append(rate)
+            last_steer = t, ang
+
+        if prev_t is not None and 0.005 <= (t - prev_t) * 1e-9 <= 0.10:
             # Kinematic lateral acceleration estimate (wheelbase=2.67 m, steerRatio=17.0).
             kappa = math.tan(math.radians(ang) / 17.0) / 2.67
             lat_a = abs(v * v * kappa)
             sample_i += 1
             if lkas and sample_i % 5 == 0:
                 angles.append(abs(ang))
-                rates.append(rate)
                 lat_accels.append(lat_a)
-        prev_ang, prev_t = ang, t
+        prev_t = t
 
     return {
         "segment": seg_idx,
@@ -116,10 +123,7 @@ def _safe_pct(vals, q):
 
 def write_result(path, text, private):
     if private:
-        if path.is_symlink() or path.exists():
-            raise ValueError("local report already exists")
-        with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as f:
-            f.write(text)
+        write_private(path, text)
     else:
         path.write_text(text)
 
@@ -134,9 +138,12 @@ def main():
 
     private = args.public_corpus is None
     if args.out is None:
-        args.out = (ADV / "private" / "forester") if private else ADV / "../../outputs/Drive-Lab/results/forester"
-    if private and args.out.resolve().is_relative_to((ADV / "../../outputs/Drive-Lab").resolve()):
-        p.error("Save private reports outside the viewer")
+        args.out = workspace_root() / ("private/forester" if private else "../../outputs/Drive-Lab/results/forester")
+    name = "local-audit-report" if private else "public-audit-report"
+    if private:
+        outside_viewer(args.out)
+        for suffix in (".json", ".md"):
+            check_new(args.out / (name + suffix))
     if not 1 <= args.jobs <= 16:
         p.error("Choose between 1 and 16 workers")
     t0 = time.time()
@@ -211,7 +218,7 @@ def main():
         "replay_safety_model": "noOutput",
         "physical_isolation_verified": False,
         "runtime_state_samples": dict(sum((Counter(r["hardware"]["recorded_interface_modes"]) for r in rows), Counter())),
-        "assumptions": "Coincident payloads compare bus 0 to the most recent bus 2 frame within 25 ms. Lateral acceleration uses a kinematic estimate. Each active sample is one of every five updates.",
+        "assumptions": "Coincident payloads compare bus 0 to the most recent bus 2 frame within 25 ms. Lateral acceleration is a kinematic estimate that assumes steering ratio 17; a lower ratio means higher lateral acceleration. Each active sample is one of every five updates. Steering rate compares consecutive Steering_2 frames, which arrive at 50 Hz.",
         "counts": dict(sorted(counts.items())),
         "bus_isolation": {
             "bus0_124_total": bus0_total,
@@ -225,6 +232,7 @@ def main():
         "set3_truth_table": dict(sorted(set3.items())),
         "eps_envelope_active": {
             "samples_20hz": len(all_ang),
+            "rate_samples_50hz": len(all_rate),
             "abs_angle_p95_deg": _safe_pct(all_ang, 95),
             "abs_angle_p99_deg": _safe_pct(all_ang, 99),
             "abs_angle_max_deg": round(max(all_ang), 3) if all_ang else None,
@@ -241,9 +249,6 @@ def main():
     }
 
     args.out.mkdir(mode=0o700 if private else 0o755, parents=True, exist_ok=True)
-    name = "public-audit-report" if args.public_corpus is not None else "local-audit-report"
-    if private and any((args.out / (name + suffix)).exists() for suffix in (".md", ".json")):
-        p.error("Local reports already exist. Choose a fresh directory.")
     write_result(args.out / f"{name}.json", json.dumps(report, indent=2, allow_nan=False) + "\n", private)
 
     lines = [
@@ -274,6 +279,8 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except Rejected as exc:
+        raise SystemExit(f"Rejected: {exc}.") from None
     except Exception as exc:
         raise SystemExit(
             "Recording or report rejected ("

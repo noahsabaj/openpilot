@@ -6,6 +6,7 @@ from pathlib import Path
 
 from e2e_planner.causal import checksum
 
+from .aggregate import FAILURES
 from .evaluate import read_design, register, run
 from .train import STORE, dump
 
@@ -38,10 +39,7 @@ def select():
             if row["design"] != stamp or row["seed"] != scene.seed:
                 raise ValueError("wrong source")
             eps.append(row)
-        counts = {
-            k: sum(int(row[k]) for row in eps)
-            for k in ("collision", "red_light_run", "stop_sign_miss", "off_road", "timeout", "full_pass")
-        }
+        counts = {k: sum(int(row[k]) for row in eps) for k in (*FAILURES, "full_pass")}
         scores.append(
             dict(
                 round=idx,

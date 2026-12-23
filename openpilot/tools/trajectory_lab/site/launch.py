@@ -34,7 +34,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
       return
     url = unquote(urlsplit(self.path).path)
     path = Path('index.html' if url == '/' else url[1:])
-    if not path.parts or '..' in path.parts or (str(path) not in STATIC and path.parts[0] not in ('results', 'media')):
+    if '\0' in url or not path.parts or '..' in path.parts or (str(path) not in STATIC and path.parts[0] not in ('results', 'media')):
       self.send_error(404)
       return
     target = (ROOT / path).resolve()

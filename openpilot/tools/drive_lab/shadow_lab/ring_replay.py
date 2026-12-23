@@ -8,20 +8,17 @@ from pathlib import Path
 
 import numpy as np
 import pyarrow.feather as ft
+from openpilot.tools.surround_lab.av2 import AV2_GROUND_Z
 from openpilot.tools.surround_lab.bev import evaluate_sidecar
 from openpilot.tools.surround_lab.depth import MotionFilter, fuse, lift
 from openpilot.tools.surround_lab.rig import load_rig, require
+from openpilot.tools.surround_lab.scoring import available
 from scipy.spatial.transform import Rotation
 
 from e2e_planner.causal import cached, check_source, checksum
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).absolute().parents[1]
 OUT = ROOT / "../../outputs/Drive-Lab/results/shadow/past-ring.json"
-
-
-def available(frame, anchor):
-    """A nominally synchronized bundle can contain views acquired after the decision."""
-    return {k: v for k, v in frame.items() if int(v["ns"]) <= anchor}
 
 
 def replay(home, record, at, plan, speed):
@@ -52,7 +49,7 @@ def replay(home, record, at, plan, speed):
         ns = max(v["ns"] for v in frame.values())
         require(0 <= at - ns <= 2_100_000_000, "clock outside window")
         used.update(frame.keys())
-        tracks = tracker.step(ns, fuse(lift(rig, frame, ground_z=-0.34)), pose(ns))
+        tracks = tracker.step(ns, fuse(lift(rig, frame, ground_z=AV2_GROUND_Z)), pose(ns))
         last = ns
     require(last is not None and at - last < 150_000_000 and len(used) == 7, "incomplete tracking window")
     if last < at:

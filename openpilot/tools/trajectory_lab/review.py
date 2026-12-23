@@ -6,11 +6,12 @@ is for local non-commercial inspection. Do not use review files as model input.
 
 import argparse
 import json
-import subprocess
 from pathlib import Path
 
 import cv2
 import numpy as np
+
+from openpilot.tools.surround_lab.video import video_writer
 
 from .av2_packets import CAMERAS, encode, projection, medmodel_intrinsics, sbigmodel_intrinsics
 from .packets import check, digest
@@ -25,49 +26,12 @@ def raw_picture(pair):
   return y.tobytes() + np.hstack(pair[:, 4]).tobytes() + np.hstack(pair[:, 5]).tobytes()
 
 
-def encode_video(pairs, out, fps):
+def encode_video(pairs, out, fps, full_range=False):
   check(out.suffix == '.mp4' and fps in (5, 20), 'unexpected output profile')
-  temp = out.with_suffix('.partial.mp4')
-  cmd = [
-    'ffmpeg',
-    '-y',
-    '-loglevel',
-    'error',
-    '-f',
-    'rawvideo',
-    '-pix_fmt',
-    'yuv420p',
-    '-framerate',
-    str(fps),
-    '-s',
-    '1024x256',
-    '-i',
-    '-',
-    '-an',
-    '-map_metadata',
-    '-1',
-    '-c:v',
-    'libx264',
-    '-pix_fmt',
-    'yuv420p',
-    '-crf',
-    '20',
-    '-g',
-    str(min(10, fps)),
-    '-threads',
-    '2',
-    '-preset',
-    'veryfast',
-    '-movflags',
-    '+faststart',
-    str(temp),
-  ]
-  with subprocess.Popen(cmd, stdin=subprocess.PIPE) as enc:
+  extra = ('-threads', '2') + (('-bsf:v', 'h264_metadata=video_full_range_flag=1') if full_range else ())
+  with video_writer(out, fps=fps, size=(1024, 256), pix_fmt='yuv420p', crf=20, gop=min(10, fps), extra=extra) as pipe:
     for row in pairs:
-      enc.stdin.write(raw_picture(row))
-    enc.stdin.close()
-    check(enc.wait() == 0, 'encoding failed')
-  temp.replace(out)
+      pipe.write(raw_picture(row))
 
 
 def render(root, raw, future, destination):
@@ -90,6 +54,7 @@ def render(root, raw, future, destination):
     sources = frames[key]['pairs']
     check(len(sources) == 25 and all(len(v) == 2 for v in sources), 'missing review images')
     reproj = [projection(base, cam, k) for cam, k in zip(CAMERAS, (medmodel_intrinsics, sbigmodel_intrinsics), strict=True)]
+    full_range = config.get('encoding') == 'full range'
     blocks = []
     for j, source in enumerate(sources):
       views = []
@@ -97,14 +62,14 @@ def render(root, raw, future, destination):
         path = (raw / file).resolve()
         check(path.parent == base / 'sensors' / 'cameras' / CAMERAS[n], 'invalid source view')
         check(abs(int(path.stem) - (int(config['stamp']) + (j + 1) * 200_000_000)) <= 55_000_000, 'bad frame time')
-        views.append(encode(path, reproj[n]))
+        views.append(encode(path, reproj[n], full_range))
       blocks.append(views)
     p = root / 'task/sealed' / (key + '.npy')
     check(digest(p) == config['paired_sha256'], 'past images changed')
     past = np.load(p, allow_pickle=False)
     combined = np.concatenate([past[::4], np.array(blocks)])
     check(combined.shape == (36, 2, 6, 128, 256) and np.array_equal(combined[10], past[-1]), 'invalid anchor')
-    encode_video(combined, out, 5)
+    encode_video(combined, out, 5, full_range)
     panels = []
     for slot in (0, -1):
       source = (raw / refs[slot][0]).resolve()

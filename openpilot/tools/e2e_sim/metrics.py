@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import numpy as np
 
+# policies.py feeds these the simulator's own camera views, not the views the openpilot model expects.
+WRONG_CAMERA_GEOMETRY = ('stock_scarab', 'hybrid_v1')
+
 
 def summarize_results(episodes: list[dict]) -> dict:
   """Aggregate episode-level telemetry per policy and per scenario family."""
@@ -36,23 +39,51 @@ def summarize_results(episodes: list[dict]) -> dict:
   return {'overall': overall, 'by_family': by_family, 'episodes': episodes}
 
 
+def caveats(summary: dict) -> list[str]:
+  """Known faults of `eval25` that change how its rows can be read."""
+  lines = []
+  invalid = [p for p in summary['overall'] if p in WRONG_CAMERA_GEOMETRY]
+  if invalid:
+    lines += [
+      '',
+      f"{' and '.join(f'`{p}`' for p in invalid)}: invalid as openpilot baselines. The model received images with the wrong camera geometry: "
+      + 'wrong field of view, wrong horizon and a camera about 1.8 m above the road. Do not use these rows to compare anything with openpilot.',
+    ]
+  turns = [e for e in summary['episodes'] if e['family'] == 'urban_route_turns']
+  if any(e['scenario_id'] == 'T04' for e in turns):
+    real = [e for e in turns if e['scenario_id'] != 'T04']
+    lines += [
+      '',
+      'T04 is not a turn. Its map has no left branch, so the route goes straight. Passes on the real turns: '
+      + ', '.join(f"`{p}` {sum(e['full_pass'] for e in rows)}/{len(rows)}" for p in summary['overall'] if (rows := [e for e in real if e['policy'] == p]))
+      + '.',
+    ]
+  return lines
+
+
 def render_markdown(summary: dict) -> str:
+  def label(pol):
+    return f'`{pol}`' + (' (invalid)' if pol in WRONG_CAMERA_GEOMETRY else '')
+
+  scenarios = max(v['n'] for v in summary['overall'].values())
   lines = [
     '# Closed-Loop Urban E2E Autopilot Benchmark (`eval25`, MetaDrive 0.5.0)',
     '',
-    '20 Hz closed-loop simulation on Apple M5 Pro across 25 held-out seeded scenarios ',
-    '(5 families × 5 seeds, zero overlap with Track-3 training seeds `>= 1000`).',
+    f"20 Hz closed-loop simulation of {scenarios} development scenarios in {len(summary['by_family'])} families.",
+    'Their seeds do not overlap the training seeds (`>= 1000`), but the suite was reused during development. It is not a held-out test.',
     '',
-    '## Overall (`n=25` scenarios per policy)',
+    f'## Overall (`n={scenarios}` scenarios per policy)',
     '',
     '| Policy | Full Pass | Route Completion | Collisions | Red-Light Runs | Stop Misses | Off-Road | Timeouts | Step Latency |',
     '|---|---:|---:|---:|---:|---:|---:|---:|---:|',
   ]
   for pol, v in summary['overall'].items():
     lines.append(
-      f"| `{pol}` | {v['full_pass']}/{v['n']} ({v['full_pass_pct']:.1f}%) | {v['mean_completion_pct']:.1f}% | " +
+      f"| {label(pol)} | {v['full_pass']}/{v['n']} ({v['full_pass_pct']:.1f}%) | {v['mean_completion_pct']:.1f}% | " +
       f"{v['collisions']} | {v['red_light_runs']} | {v['stop_sign_misses']} | {v['off_road']} | {v['timeouts']} | {v['mean_step_ms']:.1f} ms |"
     )
+
+  lines += caveats(summary)
 
   for fam, pol_map in summary['by_family'].items():
     lines += [
@@ -64,7 +95,7 @@ def render_markdown(summary: dict) -> str:
     ]
     for pol, v in pol_map.items():
       lines.append(
-        f"| `{pol}` | {v['full_pass']}/{v['n']} ({v['full_pass_pct']:.1f}%) | {v['mean_completion_pct']:.1f}% | " +
+        f"| {label(pol)} | {v['full_pass']}/{v['n']} ({v['full_pass_pct']:.1f}%) | {v['mean_completion_pct']:.1f}% | " +
         f"{v['collisions']} | {v['red_light_runs']} | {v['stop_sign_misses']} | {v['off_road']} |"
       )
   return '\n'.join(lines) + '\n'

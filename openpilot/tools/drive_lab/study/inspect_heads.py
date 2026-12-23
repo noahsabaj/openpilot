@@ -13,24 +13,8 @@ from openpilot.selfdrive.modeld.constants import Meta, ModelConstants as C
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.tools.trajectory_lab.compare import HORIZONS, session
 
-ADV = Path(__file__).resolve().parents[1]
-OUT = ADV / '../../outputs/Drive-Lab/results'
-
-SLICES = {
-  'lane_lines': slice(0, 528),
-  'lane_lines_prob': slice(528, 536),
-  'road_edges': slice(536, 800),
-  'meta': slice(800, 855),
-  'desire_pred': slice(855, 887),
-  'pose': slice(887, 899),
-  'wide_from_device_euler': slice(899, 905),
-  'road_transform': slice(905, 917),
-  'plan': slice(917, 1907),
-  'lead': slice(1907, 2051),
-  'lead_prob': slice(2051, 2054),
-  'desire_state': slice(2054, 2062),
-  'action': slice(2062, 2066),
-}
+from study import suite
+from study.probe_extract import SLICES
 
 
 def inspect_case(net, pairs):
@@ -78,24 +62,12 @@ def inspect_case(net, pairs):
 
 def main():
   weights = Path(os.environ['MODELS'])
-  e_trajs = {t['case']: t for t in json.loads((ADV / 'study/results/trajectories.json').read_text())}
-  s_trajs = {t['case']: t for t in json.loads((ADV / 'study/signals/results/trajectories.json').read_text())}
-  meta_all = {**e_trajs, **s_trajs}
-
-  specs = [
-    ('S08', ADV / 'study/signals/task/sealed/S08.npy'),
-    ('S15', ADV / 'study/signals/task/sealed/S15.npy'),
-    ('S17', ADV / 'study/signals/task/sealed/S17.npy'),
-    ('E12', ADV / 'study/task/sealed/E12.npy'),
-    ('S01', ADV / 'study/signals/task/sealed/S01.npy'),
-    ('S24', ADV / 'study/signals/task/sealed/S24.npy'),
-    ('S26', ADV / 'study/signals/task/sealed/S26.npy'),
-    ('E02', ADV / 'study/task/sealed/E02.npy'),
-  ]
+  meta_all = {t['case']: t for code in 'ES' for t in suite.trajectories(code)}
+  cases = ('S08', 'S15', 'S17', 'E12', 'S01', 'S24', 'S26', 'E02')
   springbok_cases = {'S08', 'S15', 'E12', 'S26'}
 
   report = {'cases': {}}
-  for case_id, _ in specs:
+  for case_id in cases:
     t = meta_all[case_id]
     obs = np.asarray(t['observed'])
     report['cases'][case_id] = {
@@ -107,16 +79,15 @@ def main():
 
   for model_name in ('Scarab', 'Springbok'):
     net = session(weights, model_name, threads=6)
-    for case_id, path in specs:
+    for case_id in cases:
       if model_name == 'Springbok' and case_id not in springbok_cases:
         continue
-      pairs = np.load(path, allow_pickle=False, mmap_mode='r')
+      pairs = np.load(suite.sealed(case_id), allow_pickle=False, mmap_mode='r')
       report['cases'][case_id]['models'][model_name] = inspect_case(net, pairs)
       print(f'{model_name:9s} {case_id}: {report["cases"][case_id]["models"][model_name]}', flush=True)
     del net
 
-  OUT.mkdir(parents=True, exist_ok=True)
-  (OUT / 'internal-heads-audit.json').write_text(json.dumps(report, indent=2, allow_nan=False) + '\n')
+  suite.save(suite.OUT / 'internal-heads-audit.json', json.dumps(report, indent=2, allow_nan=False) + '\n')
 
 
 if __name__ == '__main__':

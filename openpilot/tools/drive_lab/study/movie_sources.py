@@ -1,5 +1,5 @@
 """Offline review only. Run after the numerical submissions are frozen."""
-from data import listing,pool,DATA
+from data import STUDY,listing,pool
 from pathlib import Path
 import json,numpy as np
 def future(rec):
@@ -15,13 +15,13 @@ def future(rec):
          'offset_ms':np.round((raw[:,0]-requested)*1e-6,4).tolist()}
 if __name__=='__main__':
  cases={}
- for group in [Path('.'),Path('signals')]:
+ for group in [STUDY,STUDY/'signals']:
   assert (group/'receipt.json').exists()
   ix=json.load(open(group/'task/sealed/index.json'))
   meta=json.load(open(group/'selection.json'))
   cases.update({k:(v['record'],ix[k]['stamp'])for k,v in meta.items()})
  data=dict(zip(cases,pool(list(cases.values()),future,4)))
- Path('future.json').write_text(json.dumps(data,indent=1))
+ (STUDY/'future.json').write_text(json.dumps(data,indent=1))
  print('unavailable frames',sum(not x for d in data.values()for x in d['pairs']),flush=True)
  keys=[p for v in data.values() for pair in v['pairs']for p in pair]
  pool(keys,n=5)

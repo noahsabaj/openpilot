@@ -7,7 +7,7 @@ import json
 from collections import defaultdict
 from pathlib import Path
 
-ADV = Path(__file__).resolve().parents[1]
+ADV = Path(__file__).absolute().parents[1]
 DEFAULT_IN = ADV / "../../outputs/Drive-Lab/results/shadow/shadow-events.jsonl"
 DEFAULT_OUT = ADV / "../../outputs/Drive-Lab/results/shadow"
 
@@ -21,7 +21,7 @@ def render_md(rep: dict) -> str:
         "",
         f"- **Total events:** `{rep['total_events']}` (`E`: `{rep['by_study']['E']['n']}`, `S`: `{rep['by_study']['S']['n']}`)",
         f"- **Brake/Stop disagreements:** `{rep['brake_disagree_n']}/{rep['total_events']}` (`{rep['brake_disagree_pct']:.1f}%`)",
-        f"- **Stop probability changed by at least 0.35 when Scarab features were omitted:** `{rep['rgb_disagree_n']}/{rep['total_events']}` (`{rep['rgb_disagree_pct']:.1f}%`)",
+        f"- **Stop probability changed by at least 0.35 when Scarab features were omitted:** `{rep['ablation_changed_n']}/{rep['total_events']}` (`{rep['ablation_changed_pct']:.1f}%`)",
         f"- **Camera alerts** appeared in {rep['bev_alert_clips']} of the {rep['bev_available']} available seven-camera clips. Missing coverage is recorded separately. These are advisory flags.",
         f"- **Retrospective Scarab stop discrepancies flagged for review** `{rep['scarab_miss_flagged']}/{rep['scarab_miss_total']}`",
         "",
@@ -32,12 +32,14 @@ def render_md(rep: dict) -> str:
     ]
     for key, s in rep["by_panel"].items():
         lines.append(
-            f"| `{key}` | {s['n']} | {s['brake_disagree']} | {s['rgb_disagree']} | {s['mean_steer_div_m']:.2f} | {s['bev_alert_clips']} | {s['mean_score']:.2f} |"
+            f"| `{key}` | {s['n']} | {s['brake_disagree']} | {s['ablation_changed']} | {s['mean_steer_div_m']:.2f} | {s['bev_alert_clips']} | {s['mean_score']:.2f} |"
         )
     lines.extend(
         [
             "",
             "## Top-15 Priority Edge Cases Mined for DAgger / Review",
+            "",
+            "The score uses only how far the models diverge. Camera alerts are listed for information, because only some clips have camera coverage.",
             "",
             "| Rank | Case | Panel | Score | E2E `p_stop` | RGB `p_stop` | Scarab Last (m) | Steer Div (m) | BEV Alerts | Post-Hoc Obs Stopped |",
             "|---:|---|---|---:|---:|---:|---:|---:|---:|---|",
@@ -72,7 +74,7 @@ def main():
         study_sum[st] = {
             "n": len(rows),
             "brake_disagree": sum(r["brake_disagree"] for r in rows),
-            "rgb_disagree": sum(r["rgb_vs_scarab_disagree"] for r in rows),
+            "ablation_changed": sum(r["scarab_ablation_changed"] for r in rows),
             "bev_alert_clips": sum((r["bev_alert_count"] or 0) > 0 for r in rows),
             "mean_score": round(sum(r["divergence_score"] for r in rows) / max(1, len(rows)), 2),
         }
@@ -82,7 +84,7 @@ def main():
         panel_sum[pk] = {
             "n": len(rows),
             "brake_disagree": sum(r["brake_disagree"] for r in rows),
-            "rgb_disagree": sum(r["rgb_vs_scarab_disagree"] for r in rows),
+            "ablation_changed": sum(r["scarab_ablation_changed"] for r in rows),
             "mean_steer_div_m": round(sum(r["steer_div_5s_m"] for r in rows) / max(1, len(rows)), 2),
             "bev_alert_clips": sum((r["bev_alert_count"] or 0) > 0 for r in rows),
             "mean_score": round(sum(r["divergence_score"] for r in rows) / max(1, len(rows)), 2),
@@ -92,15 +94,15 @@ def main():
     sc_miss = [r for r in events if r["posthoc_gt_stop_miss_scarab"]]
     sc_flagged = sum(r["brake_disagree"] or r["divergence_score"] >= 2.0 for r in sc_miss)
     bd_n = sum(r["brake_disagree"] for r in events)
-    rd_n = sum(r["rgb_vs_scarab_disagree"] for r in events)
+    changed_n = sum(r["scarab_ablation_changed"] for r in events)
 
     rep = {
         "total_events": n,
         "bev_available": sum(bool(r.get("bev_available")) for r in events),
         "brake_disagree_n": bd_n,
         "brake_disagree_pct": round(100.0 * bd_n / max(1, n), 1),
-        "rgb_disagree_n": rd_n,
-        "rgb_disagree_pct": round(100.0 * rd_n / max(1, n), 1),
+        "ablation_changed_n": changed_n,
+        "ablation_changed_pct": round(100.0 * changed_n / max(1, n), 1),
         "bev_alert_clips": sum((r["bev_alert_count"] or 0) > 0 for r in events),
         "scarab_miss_total": len(sc_miss),
         "scarab_miss_flagged": sc_flagged,

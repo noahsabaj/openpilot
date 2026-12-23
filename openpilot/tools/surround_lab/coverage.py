@@ -4,7 +4,8 @@ import argparse
 import json
 from pathlib import Path
 import numpy as np
-from .rig import Projector, directions, ground, load_rig, require
+from .lens import load_rig
+from .rig import Projector, directions, ground, require
 
 
 def runs(mask):

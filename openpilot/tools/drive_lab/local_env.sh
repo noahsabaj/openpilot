@@ -3,7 +3,6 @@ export UV_CACHE_DIR="$ADVANCE_ROOT/cache"
 export PYTHONDONTWRITEBYTECODE=1
 export OPENBLAS_NUM_THREADS=1
 export OMP_NUM_THREADS=1
-export PYTHONPATH="$ADVANCE_ROOT/openpilot:$ADVANCE_ROOT/msgq:$ADVANCE_ROOT/../stock"
 export PY="$ADVANCE_ROOT/.venv/bin/python"
 export PATH="$ADVANCE_ROOT/.venv/bin:$PATH"
 export MODELS="$ADVANCE_ROOT/../../outputs/EyeSight-lab/models"
