@@ -1,18 +1,6 @@
-"""Closed-loop 20 Hz urban end-to-end autopilot benchmark in MetaDrive 0.5.0.
+"""Closed-loop 20 Hz driving benchmark in MetaDrive 0.5.0. Desktop simulation only.
 
-Desktop simulation only — zero hardware connection or real-vehicle actuation.
+Never connects to hardware or controls a vehicle.
 """
 
-from .camera_rig import SimBEVBridge, extract_upper_fov_rgb, rgb_to_openpilot_yuv6
-from .metrics import summarize_results
-from .scenarios import ScenarioSpec, UrbanWorldWrapper, build_eval25
-
-__all__ = [
-  'ScenarioSpec',
-  'SimBEVBridge',
-  'UrbanWorldWrapper',
-  'build_eval25',
-  'extract_upper_fov_rgb',
-  'rgb_to_openpilot_yuv6',
-  'summarize_results',
-]
+VERSION = '2.0.0'  # what the numbers mean: CHANGELOG.md

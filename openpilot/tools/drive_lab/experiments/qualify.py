@@ -49,7 +49,7 @@ def qualify(jobs=1):
     for name, path in models.items():
         dst = ROOT / name
         if not (dst / "design.json").exists():
-            register(dst, path, "dev", per_family=PER_GROUP, seed=seed, arms=["seven"])
+            register(dst, path, per_family=PER_GROUP, seed=seed, arms=["seven"])
         registration = json.loads((dst / "design.json").read_text())
         require(
             registration["split"] == "dev"

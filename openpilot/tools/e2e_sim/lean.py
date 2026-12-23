@@ -38,7 +38,7 @@ from panda3d.core import ConfigVariableInt, Filename, NodePath, SamplerState, Sh
 
 from openpilot.tools.surround_lab.rig import View, require
 
-from .scenarios import UrbanWorldWrapper
+from .challenge import ChallengeWorld
 from .sensors import FixedRig, stress_rgb
 
 LOOKUP = "texture(attribute_tex, terrain_uv)"
@@ -66,14 +66,6 @@ def reduction(pixels, limit):
     while pixels >> steps > limit:
         steps += 1
     return steps
-
-
-class _Window:
-    """Array-like target that lets the stock drawing code paint into a crop of its full canvas."""
-
-    def __init__(self, x, y, width, height):
-        self.x, self.y = x, y
-        self.data = np.empty((height, width, 1), np.uint8)
 
 
 def draw(game_map, center, region, scale, *, show_crosswalk=False):
@@ -352,8 +344,8 @@ def install():
         return
     _stock["pedestrian"] = vars(Pedestrian)["init_pedestrian_model"]
     Pedestrian.init_pedestrian_model = classmethod(_init_pedestrian_model)
-    _stock.update(configure=FixedRig.configure, mount=FixedRig.mount, world_step=UrbanWorldWrapper.step)
-    FixedRig.configure, FixedRig.mount, FixedRig.capture, UrbanWorldWrapper.step = _configure, _mount, _capture, _world_step
+    _stock.update(configure=FixedRig.configure, mount=FixedRig.mount, world_step=ChallengeWorld.step)
+    FixedRig.configure, FixedRig.mount, FixedRig.capture, ChallengeWorld.step = _configure, _mount, _capture, _world_step
     ImageObservation.observe = _observe
     for name in ("reset", "get_terrain_semantics", "_set_terrain_shader", "make_render_state", "_load_height_field_image", "destroy"):
         _stock[name] = getattr(Terrain, name)

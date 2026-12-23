@@ -8,6 +8,7 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from openpilot.tools.e2e_sim import VERSION
 from openpilot.tools.e2e_sim.route import ROAD_DIM
 
 from e2e_planner.model import E2EUrbanPlanner
@@ -87,8 +88,8 @@ class Driver(nn.Module):
 
 
 class MemoryPolicy(E2ENeuralPolicy):
-    def __init__(self, planner, name):
-        super().__init__(Driver(planner), name=name, geometry="kinematic")
+    def __init__(self, planner, name, route_spacing=None):
+        super().__init__(Driver(planner), name=name, route_spacing=route_spacing)
 
     def reset(self, spec):
         super().reset(spec)
@@ -103,7 +104,7 @@ def fresh(arm, parent):
 
 
 def save(path, planner, **record):
-    torch.save(dict(arm=planner.arm, state_dict={k: v.detach().cpu().clone() for k, v in planner.state_dict().items()}, **record), path)
+    torch.save(dict(arm=planner.arm, simulator=VERSION, state_dict={k: v.detach().cpu().clone() for k, v in planner.state_dict().items()}, **record), path)
 
 
 def load(path):
@@ -119,6 +120,8 @@ def is_memory_checkpoint(path):
 
 def policy(path):
     """Load either kind of checkpoint as a closed-loop policy."""
-    from .train import load_policy
+    from .train import load_policy, route_spacing
 
-    return MemoryPolicy(load(path), path.stem) if is_memory_checkpoint(path) else load_policy(path)
+    if not is_memory_checkpoint(path):
+        return load_policy(path)
+    return MemoryPolicy(load(path), path.stem, route_spacing(torch.load(path, weights_only=True, map_location="cpu")))

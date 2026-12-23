@@ -57,25 +57,6 @@ def _bearing_to_view(bearing_deg: float) -> View:
   return View.FRONT_LEFT
 
 
-def detect_signal_color_from_rgb(rgb_road: np.ndarray, rgb_wide: np.ndarray) -> dict[str, float]:
-  """Fast deterministic upper-frame red/yellow/green signal indicator detector (20 Hz < 0.3 ms)."""
-  scores = {'red': 0.0, 'yellow': 0.0, 'green': 0.0}
-  for img, weight in ((rgb_road, 1.0), (rgb_wide, 0.7)):
-    h = img.shape[0]
-    upper = img[: int(h * 0.58), :, :].astype(np.float32) / 255.0
-    r, g, b = upper[..., 0], upper[..., 1], upper[..., 2]
-    mx = np.maximum(np.maximum(r, g), b)
-    mn = np.minimum(np.minimum(r, g), b)
-    sat = (mx - mn) / (mx + 1e-4)
-    red = ((r > 0.68) & (g < 0.32) & (b < 0.32) & (sat > 0.55)).sum()
-    yel = ((r > 0.72) & (g > 0.62) & (b < 0.28) & (sat > 0.55)).sum()
-    grn = ((g > 0.62) & (g - r > 0.20) & (g - b > 0.16) & (sat > 0.42)).sum()
-    scores['red'] = max(scores['red'], float(red) * weight)
-    scores['yellow'] = max(scores['yellow'], float(yel) * weight)
-    scores['green'] = max(scores['green'], float(grn) * weight)
-  return scores
-
-
 class SimBEVBridge:
   """Feeds 360° surrounding simulation actors into the real `surround_lab.bev.BevTracker`."""
 

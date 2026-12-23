@@ -6,7 +6,7 @@ This is an offline research workspace for camera perception, recorded forecasts,
 
 Use Python 3.12 on an Apple Silicon Mac with an active graphics session. The pinned MetaDrive environment renders offscreen. The library versions record the test machine. The computer vision, learning, simulation and vehicle decoders have separate dependencies.
 
-From a new directory, keep the names in this example so scripts can find their siblings. `stage.py` links the source files beside the checkout, so each file exists once and an edit in either place is the same edit. Five files that finished tests lock by checksum are hard links, because they look for data next to themselves. `lock.py` and `adjudicate.py` in `study` also appear in the other study folders, because they take the study from the folder they run in. The helper never replaces a different file. Run it again after adding a file or switching branches.
+From a new directory, keep the names in this example so scripts can find their siblings. `stage.py` links the source files beside the checkout, so each file exists once and an edit in either place is the same edit. Five files are hard links, because they look for data next to themselves. Edit them in place, so that both names stay the same file. `lock.py` and `adjudicate.py` in `study` also appear in the other study folders, because they take the study from the folder they run in. The helper never replaces a different file. Run it again after adding a file or switching branches.
 
 ```sh
 mkdir -p work/advance
@@ -42,7 +42,7 @@ bash experiments/check.sh --records
 
 The second check also verifies the 125 sealed camera inputs and runs a counterfactual motion test. It requires the restored data. The first receipt, `bench/receipt.json`, did not cover the case index or the recorded motion that C is scored against. `bench/receipt-addendum.json` adds their digests. It was recorded after scoring, so it only shows changes from its date on. New receipts cover both. The test changes every future trajectory twice in memory and compares all non-outcome shadow fields. `experiments.verify_reports` then recomputes the hybrid, intent, probe, fusion and stop reports in memory and compares them with the stored files. The passive tests include damaged data, duplicate vehicle records, invalid clocks, unsupported firmware, disabled transport, redaction and write-once file permissions. The two full-corpus fixture tests are optional when the public cache is absent.
 
-A Mac skips two tests: forked simulation workers need Linux, and the test that only the memory model can learn from the past needs an NVIDIA GPU. Run both on a Linux node:
+The release and version tests read the git tag `sim-v1.0.0`, so they need a full clone. A Mac skips two tests: forked simulation workers need Linux, and the test that only the memory model can learn from the past needs an NVIDIA GPU. Run both on a Linux node:
 
 ```sh
 bash experiments/linux.sh unittest experiments.tests.test_workers experiments.tests.test_memory
@@ -120,14 +120,72 @@ The flat-ground reports come from three other commands. The first covers the bri
 
 They share `surround_lab/scoring.py`. It places the road 0.34 m below the AV2 origin and merges detections only across different cameras. The older `surround_lab/bev.py` is locked. Its fusion can also merge two objects seen in one image, which lowers recall. That still applies to `bev-ring-report.json` and to the `flat` and `corrected_plane` baselines of `depth_bench`.
 
-## Closed-loop experiments
+## Simulator versions
 
-The original `eval25` seeds are development regressions. `experiments.highway` changes only the coordinate encoding with the earlier weights. The new planner uses projected distance along the route, signed offset, filtered velocity, crossing risk, class and measurement uncertainty. The simulator supports seven fixed cameras. Every arm has the same forward image, an upper crop, odometry, navigation geometry, legal-stop metadata and speed target interface. Camera arms raise if they read simulator actor positions. Ground-truth signals and availability are used for training supervision or scoring. No oracle drives the evaluated policy.
+`e2e_sim` has a version number, now 2.0.0. `e2e_sim/CHANGELOG.md` says what each version changed.
 
-`experiments.train` is the training entry point. Running `e2e_planner.train_dagger` directly is superseded, although other modules still import its functions. `experiments.highway` replays the five original highway cases with the earlier weights and writes `experiments/run/highway.json`, which the reports below need.
+- **Major**: an existing scenario can end differently. Scores from before and after cannot be compared.
+- **Minor**: new scenarios or measurements. Existing scenarios end the same way.
+- **Patch**: no outcome can change.
+
+Every new plan and result records the version. One without a version is from 1.0.0. A plan only runs on its own version. Anything else is refused with the name of the tag to use. There is one copy of the code here, and older versions are git tags.
+
+These are finished 1.0.0 studies. Their commands only work with the code at the tag:
+
+- the original 25 scenarios and the older highway runs (`experiments.evaluate --split legacy`, `experiments.highway`)
+- the [140-case benchmark](PROTOCOL.md) in `experiments/run/holdout`
+- the [light and weather follow-up](CONDITIONS.md) and the repeated failures (`experiments.conditions`, `experiments.rechecks`)
+- the 620-scene [crossing test](CROSSINGS.md) (`experiments.crossing_test`)
+- the recorded results of the [memory study](MEMORY.md) (`experiments.memory_eval compare` and `publish`)
+
+To rerun one, make a second workspace beside this one. It uses the same interpreters, weights and results.
 
 ```sh
-"$SP" -m experiments.highway
+git -C openpilot worktree add ../../advance-1.0.0/openpilot sim-v1.0.0
+cd ../advance-1.0.0
+python3 openpilot/openpilot/tools/drive_lab/stage.py
+for name in .venv sim experiments/run view/detection; do ln -s "$PWD/../advance/$name" "$name"; done
+source experiments/environment.sh
+"$SP" -m experiments.evaluate run experiments/run/holdout experiments/run/road/road_r2.pt
+```
+
+Episodes that are already there are checked and kept. To drive them again, copy the `design.json` to a new folder. The README in that workspace has the other commands. Training there also needs the files in `e2e_planner` and `study` that git does not hold.
+
+Finished 1.0.0 results can still be checked from here. `experiments.aggregate` and `experiments.audit_release` compare the source that a design recorded with the files at its tag, then recount the episodes.
+
+```sh
+"$PY" -m experiments.aggregate experiments/run/holdout "$R/sim/holdout"
+"$PY" -m experiments.aggregate experiments/run/legacy "$R/sim/legacy"
+```
+
+## The 2.0.0 benchmark
+
+One registered design answers every question: 280 general worlds, 40 from each of seven families, and 480 pedestrian crossings. It compares the current policy `road_r2.pt` with the retrained `c2.pt`. In the general worlds both also run with simulator tracks, three forward cameras and one camera, and stock openpilot drives with its own camera view, a set cruise speed and turn requests. A blind driver, which sees no lights, vehicles or people, drives every world too.
+
+```sh
+bash experiments/linux.sh experiments.benchmark register
+bash experiments/linux.sh experiments.benchmark run --jobs 12
+"$SP" -m experiments.benchmark score
+```
+
+`register` needs the three earlier test designs: `holdout/design.json`, `conditions/protocol.json` and `crossing-test/design.json`, all in `experiments/run`. Run it on Linux like the drives, because a few worlds end differently on a Mac. It draws worlds that no earlier test used. It then drives the general worlds without rendering, once with the blind driver and once with the reference driver. If the blind driver passes too many of the worlds that need a reaction, or the reference driver fails too many, it stops and shows the table. In that case fix the timing in `challenge.py`. Do not register again until a draw passes. Registration fixes the worlds, both models, the source, the scoring and the questions, so finish every code change first.
+
+`run` needs Linux. To share the work between machines, give each one a part, such as `--part 0 2` and `--part 1 2`. All drivers meet a world on the same machine. A run that stops can be started again and only drives what is missing. Each machine needs:
+
+- `experiments/run/2.0.0/benchmark/design.json`, exactly as registered
+- `experiments/run/road/road_r2.pt` and `experiments/run/crossing-models/c2.pt`
+- `view/detection/yolox_s.onnx`
+- `driving_supercombo.onnx`, in `../../outputs/EyeSight-lab/models` or the folder named by `MODELS`
+
+Copy the `episodes` folders of all machines together before scoring. Scoring does not need the simulator, but it reads `crossing-test/results.json` for the comparison with 1.0.0. `score` refuses missing, extra or changed episodes. It writes `results.json`, `episodes.csv` and `report.md` beside the design.
+
+## Training and selection
+
+The planner uses projected distance along the route, signed offset, filtered velocity, crossing risk, class and measurement uncertainty. The simulator supports seven fixed cameras. Every arm has the same forward image, an upper crop, odometry, navigation geometry, legal-stop metadata and speed target interface. Camera arms raise if they read simulator actor positions. Ground-truth signals and availability are used for training supervision or scoring. No oracle drives the evaluated policy.
+
+`experiments.train` is the training entry point. `e2e_planner.train_dagger` only holds the parts it shares with the other training modules.
+
+```sh
 "$SP" -m experiments.train
 for round in 0 1 2 3; do "$SP" -m experiments.screen screen --round "$round"; done
 "$SP" -m experiments.screen select
@@ -136,20 +194,26 @@ for round in 0 1 2 3; do "$SP" -m experiments.screen screen --round "$round"; do
 "$SP" -m experiments.qualify
 ```
 
-The four DAgger checkpoints use 119 training instances. Each is compared on the same 21 seven-camera development cases. The two well-known highway cases are diagnostics only. An additional camera-domain candidate uses 40 other training instances. Selection between the base and the extra candidate uses 28 additional development scenarios. All training and selection world seeds are below 20,000.
+Train new models in a workspace without the 1.0.0 run folders. These commands refuse to add to them or to train on their drives, because the same world numbers mean different worlds now.
 
-Lock the selected checkpoint before sampling test cases. A new design receives a fresh seed. Copy an existing design and keep its hashes intact to reproduce a specific benchmark. No test episode is used for selecting weights. Failed episodes must stay in the score.
+A model from 1.0.0 gets distances along the route rounded to 1.97 m, the spacing of the points that version measured from. It learned with that, and with exact distances it stops just past the line. A model trained here gets exact ones. The version saved in the checkpoint decides.
+
+The existing models were trained in 1.0.0. The four DAgger checkpoints used 119 training instances, and each was compared on the same 21 seven-camera development cases. An additional camera-domain candidate used 40 other training instances. Selection between the base and the extra candidate used 28 additional development scenarios. All training and selection world seeds are below 20,000. No test episode is used for selecting weights. Failed episodes must stay in the score.
+
+To compare camera layouts for one model on development worlds:
 
 ```sh
 model=$("$PY" -c 'import json; print(json.load(open("experiments/run/qualification/selection.json"))["checkpoint"])')
-"$SP" -m experiments.evaluate register experiments/run/holdout "$model" --split test --size 20
-"$SP" -m experiments.evaluate run experiments/run/holdout "$model" --record
-"$PY" -m experiments.aggregate experiments/run/holdout "$R/sim/holdout"
+"$SP" -m experiments.evaluate register experiments/run/2.0.0/layouts "$model" --size 4
+"$SP" -m experiments.sweep experiments/run/2.0.0/layouts "$model" --jobs 2 --batch-size 5 --record
+"$PY" -m experiments.aggregate experiments/run/2.0.0/layouts experiments/run/2.0.0/layouts/report
 ```
 
-A resumed run verifies the design, source, model and trace digests. The four arms are simulator tracks, one camera, three forward cameras and seven cameras. The primary comparison is seven cameras versus simulator tracks. The secondary comparisons vary camera coverage. All camera runs use the same detector and host-motion tracker. The recording study uses full-resolution per-camera detection while the simulation uses a tiled detector input. The simulator clock runs at 20 Hz, detections at 5 Hz and predictions between exposures. Timings are measured separately and do not imply real-time capability.
+A resumed run verifies the design, source, model and trace digests. The four arms are simulator tracks, one camera, three forward cameras and seven cameras. All camera runs use the same detector and host-motion tracker. The recording study uses full-resolution per-camera detection while the simulation uses a tiled detector input. The simulator clock runs at 20 Hz, detections at 5 Hz and predictions between exposures. Timings are measured separately and do not imply real-time capability.
 
-For the original 25 scenarios use a different run directory and register with `--split legacy --arm sim --arm seven`. Concrete results belong to a specific checkpoint, design and renderer. GPU output can vary slightly even at a fixed seed. The comparison checks road geometry, position, target, run completeness and initial-frame luminance. Rain, haze and lighting changes affect only synthetic imagery. These results cannot establish on-road safety.
+`experiments.sweep` splits the worlds into groups. Each child process drives all arms of its worlds, so memory stays bounded. It verifies finished traces before it resumes. `experiments.evaluate run` does the same in one process, and its `--case` and `--arm` flags run part of a registered design.
+
+GPU output can vary slightly even at a fixed seed. The comparison checks road geometry, position, target, run completeness and initial-frame luminance. Rain, haze and lighting changes affect only synthetic imagery. These results cannot establish on-road safety.
 
 ## Restoring a private kit
 
@@ -162,7 +226,7 @@ source experiments/environment.sh
 "$PY" -m experiments.validate_kit /path/to/kit.zip --sha256 "$EXPECTED"
 ```
 
-For a replay from the complete kit, use the saved qualification choice and run the two `experiments.evaluate run` and `experiments.aggregate` commands above. Do **not** re-register the restored designs. The validation command tests the kit in a temporary Git export using the existing isolated Python environment and pinned submodules. Model outputs can vary slightly with renderer and platform. A restored input hash protects provenance, not bit-for-bit determinism.
+The designs in a kit are from simulator 1.0.0, so replay them in a [1.0.0 workspace](#simulator-versions) and do **not** register them again. The validation command tests the kit in a temporary export of that tag, using the existing isolated Python environment and pinned submodules. Model outputs can vary slightly with renderer and platform. A restored input hash protects provenance, not bit-for-bit determinism.
 
 ## Additional recorded-path checks
 
@@ -203,21 +267,15 @@ The master viewer and its locally served links are restricted to loopback. Use t
 
 ## Outputs and acceptance checks
 
-Use `"$PY" -m experiments.selection_report` after checkpoint selection and `"$PY" -m experiments.audit_release` after generating the complete local viewer. The final audit enforces disjoint seeds, including the crossing study and the image-condition scenes, recounts the crossing results from their episodes, verifies every stored rollout summary and trace against its registration, decodes sample video frames, verifies original hashes and checks the public replay against the passive interface configuration.
+Use `"$PY" -m experiments.selection_report` for the recorded 1.0.0 selection, which it describes, and `"$PY" -m experiments.audit_release` after generating the complete local viewer. The final audit enforces disjoint seeds, including the crossing study and the image-condition scenes, recounts the crossing results from their episodes, verifies every stored rollout summary and trace against its registration, decodes sample video frames, verifies original hashes and checks the public replay against the passive interface configuration.
 
 The optional private CAN audit defaults to `private/forester` and refuses to save private reports or individual traces under the local site. Local JSON and Markdown files are owner-only and write-once. For one or more already-recorded Sport segments, pass each as a positional argument to `forester.can_audit_cli` in the separate opendbc interpreter. All participating recordings must have consistent passive configuration and firmware evidence. Unsupported recordings are rejected without fallback.
 
-The synthetic trial runner can resume using the original folder and exact model hash. The optional `--case` and `--arm` flags run subsets of the already registered design. Final aggregation refuses missing, extra or altered trajectories. Timings and descriptive comparisons are specific to the tested Mac, renderer, simulated traffic and video sampling rates.
+Final aggregation refuses missing, extra or altered trajectories. Timings and descriptive comparisons are specific to the tested Mac, renderer, simulated traffic and video sampling rates.
 
-## Running in batches
+## Rendering checks
 
-For a long local replay, replace the single test runner command with the following command. It partitions the registered roster into disjoint groups. Each child handles all comparison arms of its assigned scenarios. It verifies completed traces before resuming, never changes a score, and requires the full roster for the final aggregate.
-
-```sh
-"$SP" -m experiments.sweep experiments/run/holdout "$model" --jobs 2 --batch-size 5 --record
-```
-
-The four-arm study uses the original renderer and three detector threads. A development-only experiment with scheduled camera buffers is available through `"$SP" -m experiments.verify_render 4 5 0 --ticks 145`. This optional timing experiment does not change the registered evaluation. The detector microbenchmark reads previously captured development mosaics when present.
+The local runner uses the original renderer and three detector threads. A development-only experiment with scheduled camera buffers is available through `"$SP" -m experiments.verify_render 4 5 0 --ticks 145`. The detector microbenchmark reads previously captured development mosaics when present.
 
 The end-to-end release checks are `"$PY" -m web.check_viewer`, `"$PY" -m experiments.audit_release` and `"$PY" -m experiments.summary` after all of the study reports and trial media are in place. The summary is written to the local viewer's README. It stops if a fixed sentence no longer matches the results.
 
@@ -228,12 +286,12 @@ The end-to-end release checks are `"$PY" -m web.check_viewer`, `"$PY" -m experim
 `experiments/linux.sh` runs a simulation module on a Linux machine with an NVIDIA GPU. It builds its own environments and updates them when a requirements file changes. It starts one detector for the machine and holds a lock so that jobs cannot overlap. If the detector fails, the job fails with it. The detector log stays in `experiments/run/logs`.
 
 ```sh
-bash experiments/linux.sh experiments.crossing_test run --jobs 12 --part 0 2
+bash experiments/linux.sh experiments.benchmark run --jobs 12 --part 0 2
 ```
 
 `e2e_sim/lean.py` removes work that never reaches a camera image. Stock MetaDrive paints road markings into a 2 km square, about 2 GB per world, for a road a few hundred meters long. It also renders every camera on every tick, renders a hidden main window and decodes every texture again for each world. `experiments/workers.py` forks one process per world from a parent that has loaded everything shared. `experiments/detector_server.py` batches detector calls on the GPU in half precision.
 
-These paths are used only by the crossing and memory studies. The original 25 scenarios (`H00` to `K04`) do not run here, so use the stock commands for them. The registered 140-case evaluation keeps the stock renderer and the CPU detector, and its source fingerprints are unchanged. About 0.007% of pixels differ from stock, against 0.0001% between two stock runs. Outcomes matched on 240 of 240 crossing runs and 163 of 166 general runs. The three that differed are borderline scenes that also change between repeats.
+The benchmark and the crossing and memory studies use these paths. `experiments.evaluate` keeps the stock renderer and the CPU detector. In 1.0.0 about 0.007% of pixels differed from stock, against 0.0001% between two stock runs. Outcomes matched on 240 of 240 crossing runs and 163 of 166 general runs. The three that differed are borderline scenes that also change between repeats.
 
 ## Pedestrians who pause
 
@@ -245,12 +303,11 @@ for round in 0 1 2; do
   bash experiments/linux.sh experiments.crossing_train collect --round $round --jobs 12
   bash experiments/linux.sh experiments.crossing_train fit --round $round
 done
-"$SP" -m experiments.crossing_test register --fixed experiments/run/crossing-models/c2.pt
-bash experiments/linux.sh experiments.crossing_test run --jobs 12
-"$SP" -m experiments.crossing_test score
 ```
 
 The first round starts from `camera_adapted.pt` and each later one from the model before it. The three models are saved as `c0.pt`, `c1.pt` and `c2.pt` in `experiments/run/crossing-models`. The learning rate of each round is in `crossing_train.py`.
+
+`c2.pt` was trained and first tested in 1.0.0. Its test, `experiments.crossing_test`, only runs from the tag. The 2.0.0 benchmark has 480 crossings of the same kinds.
 
 ## Memory for people out of sight
 
@@ -268,20 +325,18 @@ bash experiments/linux.sh experiments.memory_eval run --set hidden --model $c2
 "$SP" -m experiments.memory_eval publish
 ```
 
-Each result names the checkpoint it came from, and a run stops if the folder already holds results from another one. The results recorded on December 22, 2026 were made before that check existed. `compare` still reads them and says that they are not verified. Give a new run its own folder with `--out`. `publish` rewrites the table in the published results, and only from the same checkpoints and scenes.
+Each result names its simulator and checkpoint, and a run stops if the folder already holds results from another one. Give a new run its own folder with `--out`. The results recorded on December 22, 2026 are from 1.0.0, so `compare` and `publish` only read them from the tag. The scenes have the same names now, but the walkers cross in other places.
 
 ## Repeatability and image conditions
 
-The original study used a fixed factor schedule that coupled rain with left turns. The [separate protocol](CONDITIONS.md) crosses three image effects with two exposure settings on 24 new, direction-balanced templates. It draws no cases from the primary holdout. The instrumented crossing and repeat checks are retrospective examples. None contribute to training, selection or the original score.
+**This is a finished 1.0.0 study. Its commands only run from the tag.** The original study used a fixed factor schedule that coupled rain with left turns. The [separate protocol](CONDITIONS.md) crosses three image effects with two exposure settings on 24 new, direction-balanced templates. It draws no cases from the primary holdout. The instrumented crossing and repeat checks are retrospective examples. None contribute to training, selection or the original score.
 
 ```sh
-source experiments/environment.sh
 "$SP" -m experiments.rechecks
-"$SP" -m experiments.conditions register
 "$SP" -m experiments.conditions sweep
 "$SP" -m experiments.conditions score
 ```
 
-Registration uses a fresh seed and refuses to replace the current protocol. To reproduce the recorded follow-up, place its original local `protocol.json` under `experiments/run/conditions` instead of registering again. The independent sweep restores each camera group from a new environment and loads the locked checkpoint. The motion and light conditions, full trial traces and videos remain local.
+The sweep needs the original local `protocol.json` under `experiments/run/conditions`. It restores each camera group from a new environment and loads the locked checkpoint. The motion and light conditions, full trial traces and videos remain local.
 
 The completed site includes a timeline of model acceleration and speed, a case-level comparison for each registered input, and examples from all seven families. A separate diagnostic replay shows the pedestrian crossing. During a run, `python -m web.review --primary-only` can display a completed primary study once both original highway cases have been verified. Use the standard publication commands after the remaining reports finish.

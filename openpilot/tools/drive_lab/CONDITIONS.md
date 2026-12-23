@@ -17,4 +17,4 @@ Intervals resample whole scenes within each direction, 10,000 times. These simul
 | Checkpoint SHA-256 | `f641ae3f93d7266e11deabc069768a515b085e40d503b5a868792a0edcf7d17a` |
 | Runner SHA-256 | `9e357ec013a809763003104f8d17b026130ee9702b96c1edde7941d54fc06129` |
 
-The follow-up can be replayed with `python -m experiments.conditions sweep` followed by `python -m experiments.conditions score` in the isolated simulator environment with the original local protocol. Use `experiments.conditions.generate` with the seed above and the parent test seed set to reconstruct the 24 matched templates.
+This study belongs to simulator 1.0.0 and needs the code at the git tag `sim-v1.0.0`. The README says how to set that up. There the follow-up can be replayed with `python -m experiments.conditions sweep` followed by `python -m experiments.conditions score` in the isolated simulator environment with the original local protocol. Use `experiments.conditions.generate` with the seed above and the parent test seed set to reconstruct the 24 matched templates.

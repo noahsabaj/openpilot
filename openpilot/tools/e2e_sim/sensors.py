@@ -46,9 +46,7 @@ def calibration(role, size, height, fov):
 
 def stress_rgb(image, spec, frame, role):
   """Synthetic exposure changes, haze and rain streaks. No tire or physics changes."""
-  exposure = getattr(spec, 'exposure', 1.0)
-  weather = getattr(spec, 'weather', 'clear')
-  severity = getattr(spec, 'severity', 0.0)
+  exposure, weather, severity = spec.exposure, spec.weather, spec.severity
   if exposure == 1.0 and weather == 'clear':
     return image
   require(weather in ('clear', 'haze', 'rain') and 0 < exposure < 2 and 0 <= severity <= 1, 'invalid visibility')
@@ -85,7 +83,7 @@ class FixedRig:
   def mount(self, engine, ego):
     self.cameras = {}
     self.rgb = {}
-    self.captures = {role: 0 for role in self.roles}
+    self.captures = dict.fromkeys(self.roles, 0)
     self.exposures = 0
     self.last_step = -1
     self._sensors = {}

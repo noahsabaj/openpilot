@@ -1,4 +1,7 @@
-"""Restore the private simulator kit against a temporary Git export, then run inference in the staging directory."""
+"""Restore the private simulator kit against a temporary Git export, then run inference in the staging directory.
+
+The designs in a kit are from simulator 1.0.0, so the export is the code at its tag.
+"""
 
 from __future__ import annotations
 
@@ -11,6 +14,7 @@ from pathlib import Path
 
 from .package import checksum, restore, verify
 
+TAG = "sim-v1.0.0"
 # No external services or user browser are used during validation.
 SMOKE = """
 from pathlib import Path
@@ -62,7 +66,6 @@ print('Verified 535 speeds, real RGB input, neural inference and the detector in
 def clean(archive, digest):
     root = Path.cwd().resolve()
     info = verify(archive, digest)
-    rev = subprocess.check_output(["git", "-C", "openpilot", "rev-parse", "HEAD"], text=True).strip()
     with tempfile.TemporaryDirectory(prefix="drive-lab-restore-") as d:
         home = Path(d).resolve() / "work/advance"
         repo = home / "openpilot"
@@ -74,7 +77,7 @@ def clean(archive, digest):
             "openpilot/cereal",
         ]
         source = home / "src.tar"
-        subprocess.run(["git", "-C", "openpilot", "archive", "-o", str(source), rev, *paths], check=True)
+        subprocess.run(["git", "-C", "openpilot", "archive", "-o", str(source), TAG, *paths], check=True)
         with tarfile.open(source) as tar:
             tar.extractall(repo, filter="data")
         for name in ("opendbc_repo", "msgq_repo"):
@@ -94,7 +97,7 @@ def clean(archive, digest):
         subprocess.run([str(exe), "-B", "-c", SMOKE], check=True, cwd=home, env=env)
         if info.get("model") and checksum(home / info["model"]) != info["files"][info["model"]]:
             raise ValueError("weight digest mismatch")
-    print("Verified commit", rev, "kit", digest, flush=True)
+    print("Verified", TAG, "kit", digest, flush=True)
 
 
 if __name__ == "__main__":

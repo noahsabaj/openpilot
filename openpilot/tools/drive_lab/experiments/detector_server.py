@@ -18,6 +18,7 @@ import os
 import queue
 import socket
 import struct
+import sys
 import threading
 import time
 from pathlib import Path
@@ -204,9 +205,21 @@ def serve(weights, path):
             threading.Thread(target=client, args=(conn,), daemon=True).start()
 
 
-if __name__ == "__main__":
+def stop(error):
+    """End the process. If only its inference thread stopped, every worker would wait for a reply that never comes."""
+    threading.__excepthook__(error)
+    sys.stderr.flush()
+    os._exit(1)
+
+
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("weights", type=Path)
     parser.add_argument("path", type=Path)
     a = parser.parse_args()
+    threading.excepthook = stop
     serve(a.weights, a.path)
+
+
+if __name__ == "__main__":
+    main()

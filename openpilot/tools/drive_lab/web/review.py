@@ -11,7 +11,7 @@ from pathlib import Path
 
 from e2e_planner.causal import checksum
 from experiments.aggregate import (
-    LABELS,
+    LABELS_1_0_0,
     TITLES,
     aggregate,
     check_episode,
@@ -171,7 +171,7 @@ def publish(draft, primary_only=False):
         checkpoint=report["checkpoint"],
         counts=[report["cases"], report["episodes"]],
         arms=TITLES,
-        families=LABELS,
+        families=LABELS_1_0_0,
         overall=report["overall"],
         pairs=report["pairs"],
         rows=rows,

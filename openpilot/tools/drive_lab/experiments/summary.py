@@ -4,7 +4,7 @@ from pathlib import Path
 
 from e2e_planner.causal import checksum
 
-from .aggregate import LABELS, TITLES, read, require
+from .aggregate import LABELS_1_0_0, TITLES, read, require
 from .selection_report import outcome
 
 LAB = Path("../../outputs/Drive-Lab")
@@ -123,7 +123,7 @@ def main():
         f"The corresponding difference versus three forward views was {pairs['seven_minus_forward']['delta_pp']:+.1f} points. "
         "The comparison changes the tracker and measurement errors as well as the object source. It does not establish vehicle safety.",
         "",
-        f"The lowest seven-camera completion count was {group['full_pass']}/{group['n']} on {LABELS[worst].lower()}. "
+        f"The lowest seven-camera completion count was {group['full_pass']}/{group['n']} on {LABELS_1_0_0[worst].lower()}. "
         "Use the case matrix to replay speed histories, including failures. Videos cover the first registered case from each family.",
         "",
         "[Full simulation results](results/sim/holdout/report.md) · [Episode table](results/sim/holdout/episodes.csv) · [Protocol](results/sim/holdout/design.json)",

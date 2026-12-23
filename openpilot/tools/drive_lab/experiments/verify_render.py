@@ -20,7 +20,7 @@ def render(spec, kind, n, compare=None):
     random.seed(spec.seed)
     np.random.seed(spec.seed)
     rig = kind(spec, size=(512, 256), stride=4)
-    w = ChallengeWorld(spec, rig=rig, single_cam=True)
+    w = ChallengeWorld(spec, rig=rig)
     states = []
     pictures = []
     total = changed = significant = count = 0

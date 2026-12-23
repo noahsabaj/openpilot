@@ -18,6 +18,7 @@ import time
 import cv2
 import numpy as np
 import torch
+from openpilot.tools.e2e_sim import VERSION
 from openpilot.tools.e2e_sim.challenge import FAMILIES, ChallengeWorld, sample_suite
 from openpilot.tools.e2e_sim.policies import OracleExpertPolicy, _accel_to_throttle_brake, encode_route_vec
 from openpilot.tools.e2e_sim.route import ROAD_DIM, RoadTracks, encode_road
@@ -27,7 +28,7 @@ from openpilot.tools.surround_lab.rig import require
 from e2e_planner.train_dagger import LIGHT_TO_IDX, obs_to_img_tensors, train_round, load_real_av2_cotrain, merge_buffers
 from e2e_planner.causal import checksum
 from .evaluate import forbidden, policy_inputs, WEIGHTS, RULES
-from .train import STORE, load_policy, dump
+from .train import STORE, load_policy, dump, lock
 from .screen import HOME
 
 EXTRA = Path("experiments/run/camera-training")
@@ -67,7 +68,7 @@ class CrossingLabels(OracleExpertPolicy):
     """Simulation-only teaching signal with an early slowdown around uncertain pedestrians."""
 
     def __init__(self):
-        super().__init__(route_relative=True)
+        super().__init__()
         self.kinematics = RoadTracks()
         self.approaching = {}
 
@@ -116,7 +117,7 @@ def episode(s, detector, student, beta):
     rng = np.random.default_rng(s.seed)
     cam = ImageTracks(detector, threshold=RULES["threshold"])
     rig = FixedRig(s, perception=cam, size=tuple(RULES["render"]), stride=4)
-    world = ChallengeWorld(s, single_cam=True, rig=rig)
+    world = ChallengeWorld(s, rig=rig)
     world._collect_actors = forbidden
     world.bev.step = forbidden
     teacher = CrossingLabels()
@@ -167,16 +168,13 @@ def collect():
     scenes = schedule()
     weights = STORE / "road_r0.pt"
     manifest = dict(
+        simulator=VERSION,
         collection_student=checksum(weights),
         model_sha256=checksum(WEIGHTS),
         seeds=[asdict(s) for s in scenes],
         source=checksum(Path(__file__)),
     )
-    lock = EXTRA / "scenes.json"
-    if lock.exists():
-        require(manifest == json.loads(lock.read_text()), "collection inputs changed")
-    else:
-        dump(lock, manifest)
+    lock(EXTRA / "scenes.json", manifest)
     detector = Detector(WEIGHTS, 2)
     student = load_policy(weights)
     for i, s in enumerate(scenes):
@@ -222,6 +220,7 @@ def fit():
         dict(
             state_dict={k: v.detach().cpu().clone() for k, v in student.model.state_dict().items()},
             input_dim=ROAD_DIM,
+            simulator=VERSION,
             round="camera",
             samples=len(merged["acc"]),
             parent=chosen["sha256"],

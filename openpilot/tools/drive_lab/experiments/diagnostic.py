@@ -37,7 +37,7 @@ def diagnostic(ckpt, case, folder, *, spec=None):
     policy = load_policy(ckpt)
     camera = ImageTracks(Detector(WEIGHTS, 3), threshold=RULES["threshold"])
     rig = FixedRig(sp, perception=camera, size=tuple(RULES["render"]), stride=4)
-    world = ChallengeWorld(sp, single_cam=True, rig=rig)
+    world = ChallengeWorld(sp, rig=rig)
     world._collect_actors = forbidden
     world.bev.step = forbidden
     rows = []

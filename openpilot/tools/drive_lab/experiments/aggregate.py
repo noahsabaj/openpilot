@@ -16,23 +16,26 @@ from scipy.stats import binomtest
 
 from e2e_planner.causal import checksum
 
+from .versions import check_source, simulator
+
 FAILURES = ("collision", "red_light_run", "stop_sign_miss", "off_road", "timeout")
 TITLES = {
     "sim": "Simulator tracks",
     "seven": "Seven cameras",
     "forward": "Forward three",
     "front": "Front only",
-    "empty": "No tracks",
 }
 LABELS = {
     "highway_curve": "Highway bends",
     "signal_intersection": "Signalized junctions",
-    "stop_yield_cross": "Stop signs (cross traffic clears first)",
+    "stop_yield_cross": "Stop signs with cross traffic",
     "urban_route_turns": "Turns",
     "cutin_stopped_lead": "Stopped leads and cut-ins",
     "pedestrian_crossing": "Pedestrians",
     "bending_lead": "Braking lead on a curve",
 }
+# In simulator 1.0.0 all cross traffic was gone before the car came near.
+LABELS_1_0_0 = {**LABELS, "stop_yield_cross": "Stop signs (cross traffic clears first)"}
 # Registered designs checked on 2026-12-23 without rendering: (passes, cases) for a driver that sees no lights and no vehicles.
 BLIND_DRIVER = {
     "de075a2ab7d7e0b0dbf893dbfe88ded073c169314c7f165e2b21030d1998a7cf": dict(signals=(18, 20), stops=(20, 20)),
@@ -45,6 +48,17 @@ def read(path):
     return json.loads(path.read_text())
 
 
+def kind_of(scenario_id):
+    """The walker in a crossing or hidden-walker scene, such as test-pause-000. General scenes have the number of their family there."""
+    return scenario_id.partition("-")[2].partition("-")[0]
+
+
+def group_of(scene):
+    """What a scene tests: the kind of walker in a crossing, the family in any other scene."""
+    kind = kind_of(scene["scenario_id"])
+    return kind if kind.isalpha() else scene["family"]
+
+
 def quant(values):
     return round(float(np.median(values)), 3) if values else None
 
@@ -52,7 +66,8 @@ def quant(values):
 def summarize(rows):
     n = len(rows)
     require(n > 0, "empty sample")
-    counts = {name: sum(bool(e[name]) for e in rows) for name in (*FAILURES, "full_pass", "legacy_pass", "arrived")}
+    # `legacy_pass` is an older, looser stop rule that only simulator 1.0.0 recorded.
+    counts = {name: sum(bool(e[name]) for e in rows) for name in (*FAILURES, "full_pass", "legacy_pass", "arrived") if name in rows[0]}
     detections = Counter()
     for row in rows:
         detections.update(row["detections"])
@@ -75,15 +90,18 @@ def summarize(rows):
     )
 
 
-def comparison(a, b):
-    """Common-random-number pairing by scenario, preserving each family size in each draw."""
+def comparison(a, b, outcome="full_pass"):
+    """Common-random-number pairing by scenario, preserving each family size in each draw.
+
+    With a failure as the outcome, `gained` are the worlds where only `a` had it.
+    """
     require(len(a) == len(b) > 0, "bad pair size")
     diff = []
     strata = defaultdict(list)
     for x, y in zip(a, b, strict=True):
         for k in ("scenario_id", "family", "seed", "start_xy", "route_sha256", "goal_m", "weather"):
             require(x[k] == y[k], "scenario mismatch " + str(x["scenario_id"]) + " " + k)
-        diff.append(int(x["full_pass"]) - int(y["full_pass"]))
+        diff.append(int(x[outcome]) - int(y[outcome]))
         strata[x["family"]].append(diff[-1])
     rng = np.random.default_rng(331441)
     totals = np.zeros(10000)
@@ -104,35 +122,41 @@ def comparison(a, b):
     )
 
 
-def check_episode(row, spec, arm, stamp, folder):
-    sid = spec["scenario_id"]
-    name = sid + "_" + arm
-    require(row["design"] == stamp and row["arm"] == arm, "wrong design or arm")
+def check_row(row, spec, arm, samples):
+    """A result and its trace agree with the scene and with each other."""
+    require(row["arm"] == arm, "wrong arm")
     for k in ("seed", "scenario_id", "family"):
         require(row[k] == spec[k], "incorrect scene")
     require(0 < row["steps"] <= spec["max_steps"], "bad episode length")
     require(row["full_pass"] == (row["arrived"] and not any(row[f] for f in FAILURES)), "invalid pass")
     require(row["timeout"] == (not row["arrived"] and not row["collision"] and not row["off_road"]), "invalid timeout")
     require(row["weather"] == spec.get("weather", "clear"), "incorrect exposure")
-    require(row["exposures"] == 1 + row["steps"] // 4 and len(row["captures"]) == 7, "incomplete coverage")
+    cameras, stride = (1, 1) if arm == "openpilot" else (7, 4)
+    require(row["exposures"] == 1 + row["steps"] // stride and len(row["captures"]) == cameras, "incomplete coverage")
     for k, n in row["captures"].items():
         require(n == (row["steps"] + 1 if k == "FRONT" else row["exposures"]), "missing frame")
-    if arm in ("sim", "empty"):
+    if arm in ("sim", "openpilot"):
         require(not row["detections"] and row["perception_ms"] is None, "invalid reference")
     else:
         require(len(row["detections"]) == 7 and row["perception_ms"]["p50"] > 0, "missing camera measurements")
         allowed = {"front": {"FRONT"}, "forward": {"FRONT", "FRONT_RIGHT", "FRONT_LEFT"}, "seven": set(row["detections"])}[arm]
         require(not any(n for k, n in row["detections"].items() if k not in allowed), "excluded view used")
+    require([e[0] for e in samples] == list(range(0, row["steps"], 4)), "invalid trace ticks")
+
+
+def check_episode(row, spec, arm, stamp, folder):
+    name = spec["scenario_id"] + "_" + arm
+    require(row["design"] == stamp, "wrong design")
     trace = folder / "traces" / (name + ".json")
     require(checksum(trace) == row["trace_sha256"], "changed action trace")
-    samples = read(trace)["samples"]
-    require([e[0] for e in samples] == list(range(0, row["steps"], 4)), "invalid trace ticks")
+    check_row(row, spec, arm, read(trace)["samples"])
     if "video" in row:
         require(row["video"] == name + ".mp4" and checksum(folder / "media" / row["video"]) == row["video_sha256"], "video changed")
 
 
 def aggregate(folder):
     design = read(folder / "design.json")
+    check_source(design)
     stamp = checksum(folder / "design.json")
     scenes = design["scenes"]
     arms = design["arms"]
@@ -170,6 +194,7 @@ def aggregate(folder):
     }
     pairs = {"seven_minus_" + k: comparison(rows["seven"], rows[k]) for k in arms if k != "seven" and "seven" in arms}
     return dict(
+        **{k: design[k] for k in ("simulator",) if k in design},
         split=design["split"],
         cases=len(scenes),
         episodes=len(expected),
@@ -193,6 +218,7 @@ def aggregate(folder):
 
 def markdown(report):
     h = "Unseen camera benchmark" if report["split"] == "test" else "Development replay"
+    labels = LABELS_1_0_0 if simulator(report) == "1.0.0" else LABELS
     lines = [
         f"# {h}",
         "",
@@ -252,7 +278,7 @@ def markdown(report):
         for group, by_arm in report[key].items():
             lines.append(
                 "| "
-                + LABELS.get(group, group.title())
+                + labels.get(group, group.title())
                 + " | "
                 + " | ".join(f"{x['full_pass']}/{x['n']}" for x in by_arm.values())
                 + " |"
@@ -292,13 +318,20 @@ def markdown(report):
     return "\n".join(lines)
 
 
+def write_csv(path, keys, rows):
+    with path.open("w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=keys, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(rows)
+
+
 def write(folder, out):
     report = aggregate(folder)
     out.mkdir(exist_ok=True, parents=True)
     (out / "results.json").write_text(json.dumps(report, allow_nan=False, indent=2) + "\n")
     (out / "report.md").write_text(markdown(report))
     (out / "design.json").write_bytes((folder / "design.json").read_bytes())
-    keys = [
+    keys = (
         "scenario_id",
         "seed",
         "family",
@@ -313,12 +346,8 @@ def write(folder, out):
         "estimated_lead_min_m",
         "wall_s",
         "trace_sha256",
-    ]
-    with (out / "episodes.csv").open("w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=keys, extrasaction="ignore")
-        w.writeheader()
-        for rr in report["rows"].values():
-            w.writerows(rr)
+    )
+    write_csv(out / "episodes.csv", keys, (r for rr in report["rows"].values() for r in rr))
     print("verified", report["episodes"], {k: v["full_pass"] for k, v in report["overall"].items()}, report["pairing"])
 
 

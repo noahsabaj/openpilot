@@ -12,19 +12,18 @@ from unittest import mock
 
 import numpy as np
 import torch
-from openpilot.tools.e2e_sim.challenge import SEED_RANGES, sample_suite
+from openpilot.tools.e2e_sim import VERSION
+from openpilot.tools.e2e_sim.challenge import SEED_RANGES
 from openpilot.tools.e2e_sim.route import Route
-from openpilot.tools.e2e_sim.sensors import FixedRig
 from openpilot.tools.surround_lab.bev import EgoTrack
 
 from e2e_planner.causal import checksum
 from e2e_planner.train_dagger import train_round
 from experiments import crossing_train
 from experiments.adapt import EXTRA, CrossingLabels
+from experiments.aggregate import kind_of
 from experiments.crossing_train import MODELS, PARENT, ROUNDS, driving_loss, require_same_drive, roster, train, used_seeds
-from experiments.crossings import KINDS, NEVER, SHOULDER_M, arrival, is_crossing, kind_of, suite
-from experiments.evaluate import WEIGHTS
-from experiments.simulate import prepare
+from experiments.crossings import KINDS, NEVER, arrival, suite
 from experiments.train import STORE, dump, load_policy
 
 ROAD = STORE / "road_r2.pt"
@@ -68,15 +67,6 @@ class TestSuite(unittest.TestCase):
                 self.assertGreater(max(s.walker_start, s.walker_pause), s.max_steps * 0.05)
                 self.assertEqual(NEVER, max(s.walker_start, s.walker_pause))
 
-    @unittest.skipUnless(WEIGHTS.is_file(), "local detector absent")
-    def test_only_crossings_get_the_wide_shoulder(self):
-        prepare()
-        for spec, expected in ((suite("dev", 3, 1)[0], SHOULDER_M), (sample_suite("dev", 3, 1)[5], None)):
-            cfg = dict(vehicle_config={})
-            self.assertEqual(is_crossing(spec), expected is not None)
-            FixedRig(spec, perception=object()).configure(cfg)
-            self.assertEqual(cfg.get("drivable_area_extension"), expected)
-
 
 @unittest.skipUnless((STORE / "train.json").is_file() and (EXTRA / "scenes.json").is_file(), "local training rosters absent")
 class TestRoster(unittest.TestCase):
@@ -102,6 +92,9 @@ class TestRecipe(unittest.TestCase):
             path, scene = Path(folder) / "scene_000.npz", dict(seed=3001, scenario_id="train-pause-000")
             np.savez(path, acc=np.zeros(3))
             dump(path.with_suffix(".json"), dict(scene, student="a", sha256=checksum(path)))
+            with self.assertRaisesRegex(ValueError, "simulator 1.0.0"):  # the same numbers named another world then
+                require_same_drive(path, scene, "a")
+            dump(path.with_suffix(".json"), dict(scene, simulator=VERSION, student="a", sha256=checksum(path)))
             require_same_drive(path, scene, "a")
             for other, student in ((scene, "b"), (dict(scene, seed=3002), "a"), (dict(scene, scenario_id="train-pause-001"), "a")):
                 with self.assertRaises(ValueError):
@@ -110,20 +103,43 @@ class TestRecipe(unittest.TestCase):
             with self.assertRaises(ValueError):
                 require_same_drive(path, scene, "a")
 
+    def test_a_plan_is_never_replaced(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "round0/scenes.json"
+            worlds = {0: suite("train", 1, 2)}
+            with mock.patch.multiple(crossing_train, HOME=Path(folder), roster=lambda k: worlds[k]):
+                crossing_train.register(0)
+                saved = path.read_bytes()
+                crossing_train.register(0)
+                worlds[0] = suite("train", 2, 2)
+                with self.assertRaisesRegex(ValueError, "inputs changed"):
+                    crossing_train.register(0)
+                self.assertEqual(path.read_bytes(), saved)
+                old = {k: v for k, v in json.loads(saved).items() if k != "simulator"}
+                dump(path, old)
+                for action in (lambda: crossing_train.register(0), lambda: crossing_train.collect(0, path, 1, (0, 1))):
+                    with self.assertRaisesRegex(ValueError, "tag sim-v1.0.0"):
+                        action()
+                self.assertEqual(json.loads(path.read_text()), old)
+
     def test_an_interrupted_fit_leaves_no_checkpoint(self):
         with TemporaryDirectory() as folder:
             root, out = Path(folder), Path(folder) / "models/c0.pt"
             (root / "round0").mkdir()
-            dump(root / "round0/scenes.json", dict(scenes=[]))
+            dump(root / "round0/scenes.json", dict(simulator=VERSION, scenes=[]))
+            dump(root / "scenes.json", dict(simulator=VERSION))
             dump(root / "train.json", dict(scenes=[dict(family="other")] * 119))
             for i in range(119):
                 (root / f"scene_{i:03d}.npz").touch()
             (root / "parent.pt").touch()
             stubs = dict(
-                HOME=root, STORE=root, load=lambda *_: [], merge_buffers=lambda _: dict(acc=[0.0]), load_real_av2_cotrain=dict,
+                HOME=root, STORE=root, EXTRA=root, load=lambda *_: [], merge_buffers=lambda _: dict(acc=[0.0]), load_real_av2_cotrain=dict,
                 load_policy=lambda _: SimpleNamespace(model=torch.nn.Linear(1, 1)), train=lambda *_, **__: dict(total_loss=0.1),
             )
             with mock.patch.multiple(crossing_train, **stubs), redirect_stdout(StringIO()):
+                with self.assertRaisesRegex(ValueError, "train.json belongs to simulator 1.0.0"):
+                    crossing_train.fit(0, root / "parent.pt", out, 1, 1e-4)
+                dump(root / "train.json", dict(simulator=VERSION, scenes=[dict(family="other")] * 119))
                 with mock.patch.object(crossing_train, "dump", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
                     crossing_train.fit(0, root / "parent.pt", out, 1, 1e-4)
                 self.assertFalse(out.exists())

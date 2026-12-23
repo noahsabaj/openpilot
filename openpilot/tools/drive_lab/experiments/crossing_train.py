@@ -16,6 +16,7 @@ import cv2
 import numpy as np
 import torch
 import torch.nn.functional as F
+from openpilot.tools.e2e_sim import VERSION
 from openpilot.tools.e2e_sim.challenge import FAMILIES, ChallengeSpec, sample_suite
 from openpilot.tools.e2e_sim.route import ROAD_DIM
 from openpilot.tools.surround_lab.rig import require
@@ -25,7 +26,8 @@ from e2e_planner.train_dagger import load_real_av2_cotrain, merge_buffers
 
 from .adapt import EXTRA, episode
 from .crossings import FAMILY, suite
-from .train import STORE, dump, load_policy
+from .train import STORE, dump, load_policy, lock
+from .versions import require_current
 
 HOME = Path("experiments/run/crossing-training")
 MODELS = Path("experiments/run/crossing-models")
@@ -70,7 +72,8 @@ def roster(index):
 def register(index):
     folder = HOME / f"round{index}"
     folder.mkdir(parents=True, exist_ok=True)
-    dump(folder / "scenes.json", dict(round=index, teacher_share=ROUNDS[index][0], scenes=[asdict(s) for s in roster(index)]))
+    plan = dict(simulator=VERSION, round=index, teacher_share=ROUNDS[index][0], scenes=[asdict(s) for s in roster(index)])
+    lock(folder / "scenes.json", plan)
 
 
 def verified(path):
@@ -81,9 +84,10 @@ def verified(path):
 
 
 def require_same_drive(path, scene, stamp):
-    """A drive that is already recorded counts only if it is this scene, driven by this student."""
+    """A drive that is already recorded counts only if it is this scene in this simulator, driven by this student."""
     verified(path)
     record = json.loads(path.with_suffix(".json").read_text())
+    require_current(record, str(path))
     require(record["student"] == stamp, f"{path} was collected with another student")
     require((record["seed"], record["scenario_id"]) == (scene["seed"], scene["scenario_id"]), f"{path} was collected in another scene")
 
@@ -95,6 +99,7 @@ def collect(index, student, jobs, part):
 
     folder = HOME / f"round{index}"
     plan = json.loads((folder / "scenes.json").read_text())
+    require_current(plan, str(folder / "scenes.json"))
     stamp = checksum(student)
     policy, detector = speed_up(load_policy(student)), prepare()
     share, parts = part
@@ -106,7 +111,7 @@ def collect(index, student, jobs, part):
         np.savez_compressed(out, **buffers)
         dump(
             out.with_suffix(".json"),
-            dict(**row, number=number, scenario_id=spec.scenario_id, seed=spec.seed, student=stamp, sha256=checksum(out)),
+            dict(**row, simulator=VERSION, number=number, scenario_id=spec.scenario_id, seed=spec.seed, student=stamp, sha256=checksum(out)),
         )
 
     tasks = []
@@ -194,6 +199,8 @@ def train(model, sim, real, *, epochs, lr, device, seed, batch=128, real_batch=1
 
 def fit(index, parent, out, epochs, lr):
     require(not out.exists(), "already fitted")
+    for plan in (STORE / "train.json", EXTRA / "scenes.json", *(HOME / f"round{k}/scenes.json" for k in range(index + 1))):
+        require_current(json.loads(plan.read_text()), str(plan))
     rng = np.random.default_rng(SEED + index)
     fresh = []
     for k in range(index + 1):
@@ -222,7 +229,8 @@ def fit(index, parent, out, epochs, lr):
     state = {k: v.detach().cpu().clone() for k, v in policy.model.state_dict().items()}
     # The checkpoint appears last, so an existing one is always complete and has its record.
     partial = out.with_suffix(".partial")
-    torch.save(dict(state_dict=state, input_dim=ROAD_DIM, round=out.stem, samples=len(merged["acc"]), parent=checksum(parent)), partial)
+    about = dict(input_dim=ROAD_DIM, simulator=VERSION, round=out.stem, samples=len(merged["acc"]), parent=checksum(parent))
+    torch.save(dict(state_dict=state, **about), partial)
     record = dict(
         sha256=checksum(partial),
         parent=checksum(parent),

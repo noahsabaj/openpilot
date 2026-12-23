@@ -11,11 +11,10 @@ from dataclasses import dataclass, fields
 
 import numpy as np
 from metadrive.component.vehicle.vehicle_type import LVehicle
-from openpilot.tools.e2e_sim.challenge import ChallengeSpec, ChallengeWorld, sample_suite
+from openpilot.tools.e2e_sim.challenge import LAUNCH, START_M, ChallengeSpec, ChallengeWorld, sample_suite
 from openpilot.tools.e2e_sim.scenarios import DT
-from openpilot.tools.e2e_sim.sensors import FixedRig
 
-from .crossings import FAMILY, LAUNCH, NEVER, SHOULDER_M, START_M, arrival
+from .crossings import FAMILY, NEVER, arrival
 
 KINDS = ("emerge", "gone", "emerge", "empty", "emerge", "bystander")
 VEHICLES = {"van": LVehicle}  # a longer truck hides the walker before the detector can reliably see them
@@ -130,7 +129,7 @@ class HiddenWorld(ChallengeWorld):
         vehicle = self.env.engine.spawn_object(kind, vehicle_config=config, position=lane, heading=heading)
         vehicle.set_static(True)
         vehicle.set_position(self._at(center, spec.parked_side * PARKED_M)[0])
-        # First in the list: scoring expects the walker last.
+        # First in the list, so the walker stays last.
         self.custom_npcs.insert(0, dict(obj=vehicle, kind="parked", cur_s=center, cur_lat=spec.parked_side * PARKED_M, speed=0.0))
         if spec.walker_s is not None:
             self.custom_npcs[-1]["obj"].set_position(self._at(spec.walker_s, spec.walker_side * WAIT_M)[0])
@@ -163,18 +162,7 @@ class HiddenWorld(ChallengeWorld):
 
 
 def install():
-    """Use these worlds and the wide visible shoulder. Call after `simulate.prepare`."""
+    """Let `evaluate.run_case` and `adapt.episode` build these worlds."""
     from . import adapt, evaluate
 
-    if evaluate.ChallengeWorld is HiddenWorld:
-        return
     evaluate.ChallengeWorld = adapt.ChallengeWorld = HiddenWorld
-    configure = FixedRig.configure
-
-    def visible(self, cfg):
-        configure(self, cfg)
-        if getattr(self.spec, "parked", None) is not None:
-            cfg["drivable_area_extension"] = SHOULDER_M
-
-    FixedRig.configure = visible
-

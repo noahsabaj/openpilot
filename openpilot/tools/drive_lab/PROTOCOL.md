@@ -38,7 +38,11 @@ These notes change no registered text, design or score.
 
 A later suite should time red lights and cross vehicles from the car's arrival, and should be registered only if this reference driver fails a stated share of the cases.
 
+**2026-12-23, simulator 2.0.0.** This protocol belongs to simulator 1.0.0, and it only runs with the code at the git tag `sim-v1.0.0`. Simulator 2.0.0 times lights and cross vehicles from the car's arrival and refuses suites that a blind driver passes. Its scores cannot be compared with the ones here. The README has the commands for both.
+
 ## Source fingerprints
+
+These are the files at the tag `sim-v1.0.0`. Later versions of some of them differ.
 
 - `e2e_planner/causal.py` — `930a47c99342664821387ab6fa18308d65c1a618d53b4baf5f119bb3845ab8b7`
 - `e2e_planner/model.py` — `6264a3e72a72cdac3396ac2f9b2a1437e4c3aee9efb7913d260323997953558e`

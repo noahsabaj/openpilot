@@ -9,14 +9,12 @@ import onnxruntime as ort
 import torch
 from openpilot.tools.e2e_sim import lean
 from openpilot.tools.e2e_sim.challenge import ChallengeWorld
-from openpilot.tools.e2e_sim.sensors import FixedRig
 from openpilot.tools.surround_lab.depth import fuse, lift
 from openpilot.tools.surround_lab.image_tracks import RING, Detector, ImageTracks, decode, pack_views, unpack_views
 from openpilot.tools.surround_lab.rig import require
 from torch.nn.utils.fusion import fuse_conv_bn_eval
 
 from . import adapt, evaluate
-from .crossings import SHOULDER_M, is_crossing
 from .detector_server import Remote
 from .evaluate import WEIGHTS
 
@@ -69,15 +67,7 @@ def prepare():
             lean.release()
             return obs
 
-        configure = FixedRig.configure
-
-        def visible(self, cfg):
-            configure(self, cfg)
-            if is_crossing(self.spec):
-                cfg["drivable_area_extension"] = SHOULDER_M
-
         ChallengeWorld.reset = trimmed
-        FixedRig.configure = visible
         evaluate.ImageTracks = adapt.ImageTracks = FastTracks
         _ready = True
     detector = Detector(WEIGHTS, 1)  # verifies the weights

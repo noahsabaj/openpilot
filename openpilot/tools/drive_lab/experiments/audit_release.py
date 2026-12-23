@@ -11,7 +11,9 @@ import cv2
 
 from e2e_planner.causal import checksum
 
-from .aggregate import FAILURES, aggregate, check_episode, read, require
+from . import benchmark
+from .aggregate import FAILURES, aggregate, check_episode, group_of, read, require
+from .versions import check_source, tagged
 
 ROOT = Path("experiments/run")
 SITE = Path("../../outputs/Drive-Lab")
@@ -51,6 +53,8 @@ def test_cohorts():
     require(min(groups["crossing_test"]) >= 20000 and len(groups["crossing_test"]) == 620, "crossing test not isolated")
     if (ROOT / "conditions/protocol.json").exists():
         enroll("conditions", [block["variants"][0] for block in read(ROOT / "conditions/protocol.json")["blocks"]])
+    if (benchmark.HOME / "design.json").exists():
+        enroll("benchmark", read(benchmark.HOME / "design.json")["scenes"])
     return {k: len(v) for k, v in groups.items()}
 
 
@@ -83,6 +87,7 @@ def verify_crossings():
     plan, results = read(root / "design.json"), read(root / "results.json")
     stamp = checksum(root / "design.json")
     published = RESULTS / "sim/crossings"
+    check_source(plan)
     require(results["design"] == stamp == checksum(published / "design.json"), "crossing registration changed")
     require(results == read(published / "results.json"), "published crossing results differ")
     tables = {**results["groups"], "all_crossings": results["all_crossings"], "all_families": results["all_families"]}
@@ -98,9 +103,8 @@ def verify_crossings():
             require(item["design"] == stamp and item["model"] == name, "crossing result from another design")
             require(all(row[k] == spec[k] for k in ("scenario_id", "seed", "family")), "incorrect crossing scene")
             require(row["full_pass"] == (row["arrived"] and not any(row[f] for f in FAILURES)), "invalid crossing pass")
-            # Crossings are named by walker, such as test-pause-000. General scenes are numbered by family.
-            kind = sid.split("-")[1]
-            for group in (row["family"], "all_families") if kind.isdigit() else (kind, "all_crossings"):
+            kind = group_of(spec)
+            for group in (kind, "all_families" if kind == spec["family"] else "all_crossings"):
                 totals[group].update(n=1, passed=row["full_pass"], **{k: row[k] for k in FAILURES})
         for group, count in totals.items():
             require(all(tables[group][name][k] == count[k] for k in ("n", "passed", *FAILURES)), "crossing totals differ")
@@ -193,7 +197,8 @@ def validate_release():
             exp["parent"] == checksum(ROOT / "holdout/design.json") and exp["weights_sha256"] == expected,
             "different model or parent",
         )
-        require(exp["implementation"] == checksum(Path("experiments/conditions.py")), "weather evaluation code changed")
+        check_source(exp)
+        require(exp["implementation"] == tagged("experiments/conditions.py", "1.0.0"), "weather evaluation code changed")
         seeds = set()
         parent = {s["seed"] for s in read(ROOT / "holdout/design.json")["scenes"]}
         for block in exp["blocks"]:
@@ -207,6 +212,10 @@ def validate_release():
         require(len(seeds) == 24 and min(seeds) >= 20000 and not seeds & parent and results["episodes"] == 144, "not independent")
         supplemental["matched_conditions"] = results["episodes"]
         supplemental["extra_seeds"] = len(seeds)
+    if (benchmark.HOME / "results.json").exists():
+        results = read(benchmark.HOME / "results.json")
+        require(results == benchmark.tally()[0], "benchmark totals differ from the episodes")
+        supplemental["benchmark_episodes"] = results["episodes"]
     payload = dict(
         supplemental=supplemental,
         crossings=verify_crossings(),

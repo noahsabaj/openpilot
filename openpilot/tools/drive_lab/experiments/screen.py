@@ -10,7 +10,7 @@ from .aggregate import FAILURES
 from .evaluate import read_design, register, run
 from .train import STORE, dump
 
-# 21 new development scenarios per round, identical instances. No eval25 result is used for ranking.
+# 21 development scenarios per round, identical instances.
 SEED = 928116
 PER_FAMILY = 3
 RULE = "Fewest collisions, then fewest red crossings plus stop misses, then highest passes, mean completion, earlier round."
@@ -18,11 +18,10 @@ HOME = Path("experiments/run/screen")
 
 
 def screen(checkpoint):
-    for group, arms in (("legacy", ["sim", "seven"]), ("dev", ["seven"])):
-        folder = HOME / checkpoint.stem / group
-        if not (folder / "design.json").exists():
-            register(folder, checkpoint, group, per_family=PER_FAMILY, seed=SEED, arms=arms)
-        run(folder, checkpoint, only=("H00", "H01") if group == "legacy" else ())
+    folder = HOME / checkpoint.stem / "dev"
+    if not (folder / "design.json").exists():
+        register(folder, checkpoint, per_family=PER_FAMILY, seed=SEED, arms=["seven"])
+    run(folder, checkpoint)
 
 
 def select():

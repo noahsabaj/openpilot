@@ -68,7 +68,7 @@ class TestDetectorProcess(unittest.TestCase):
     def test_an_inference_error_ends_the_server(self):
         """Without this every worker would wait for a reply until its time limit."""
         code = """
-import detector_main, detector_server
+import detector_server
 class Net:
     calls = 0
     def run(self, *_):
@@ -79,7 +79,7 @@ class Net:
         return ["fake"]
 detector_server.derive = lambda *_: None
 detector_server.session = lambda _: Net()
-detector_main.main()
+detector_server.main()
 """
         with tempfile.TemporaryDirectory(dir="/tmp") as folder:
             path = Path(folder) / "d.sock"

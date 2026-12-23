@@ -9,8 +9,8 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 FOLDERS = ('e2e_planner', 'shadow_lab', 'study', 'experiments', 'bench', 'forester', 'view', 'web')
 EXTENSIONS = {'.py', '.sh', '.css', '.html', '.js'}
-# These find their data beside their own resolved path, and finished tests lock them by checksum, so they cannot change.
-# A symbolic link would send them looking in the repository. A hard link is the same file under a second name.
+# These find their data beside their own resolved path. A symbolic link would send them looking in the repository.
+# A hard link is the same file under a second name.
 LOCKED = {f'e2e_planner/{n}.py' for n in ('causal', 'train_dagger', 'train_offline')} | {'study/extract_v2.py', 'study/probe_extract.py'}
 # These take the study from the current folder, so each study folder has its own name for the same file.
 ALIASES = {'bench/lock.py': 'study/lock.py', 'study/signals/lock.py': 'study/lock.py', 'study/signals/adjudicate.py': 'study/adjudicate.py'}

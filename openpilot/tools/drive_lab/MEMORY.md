@@ -127,4 +127,4 @@ No recorded result or count was changed.
 - **One general failure is probably not real.** Every model is scored as colliding in `dev-0-002`, a few ticks before the end. The simulator measures progress in steps of 2 m, so it notices the finish late. In 9 of the 10 runs the car had very likely passed the finish before the hit. The tenth, `memory-2`, is unclear. This adds one failure to every column of the general row, so the comparison between the models barely changes.
 - **Results and checkpoints.** The recorded episodes name their model but not its checksum. New ones store it, and the tools refuse to mix two checkpoints under one name.
 
-Before the next locked test, the simulator should compare the outlines of the two vehicles and measure progress by exact distance along the road. Its files are locked by finished tests, so they stay as they are for now.
+Simulator 2.0.0 compares the outlines of the two vehicles and measures progress by exact distance along the road. The results here are from 1.0.0, and scores from the two versions cannot be compared. The study can only be repeated or recounted with the code at the git tag `sim-v1.0.0`.

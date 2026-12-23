@@ -13,9 +13,11 @@ from pathlib import Path
 import cv2
 import numpy as np
 import torch
+from openpilot.tools.e2e_sim import VERSION
 from openpilot.tools.e2e_sim.challenge import ChallengeWorld, sample_suite
 from openpilot.tools.e2e_sim.route import ROAD_DIM
 from openpilot.tools.e2e_sim.sensors import FixedRig
+from openpilot.tools.surround_lab.rig import require
 
 from e2e_planner.causal import checksum
 from e2e_planner.train_dagger import (
@@ -27,6 +29,8 @@ from e2e_planner.train_dagger import (
     merge_buffers,
     train_round,
 )
+
+from .versions import require_current, simulator
 
 SEED = 410320
 SCHEDULE = [(5, 1.0, 26, 0.0012), (4, 0.25, 20, 0.0007), (4, 0.10, 20, 0.0004), (4, 0.0, 20, 0.0002)]
@@ -42,23 +46,38 @@ def init_model():
     return model
 
 
+def route_spacing(checkpoint):
+    """Simulator 1.0.0 measured from route points 1.94-2 m apart, so a network trained there still needs that. Later ones are exact."""
+    return 1.97 if simulator(checkpoint) == "1.0.0" else None
+
+
 def load_policy(path):
     checkpoint = torch.load(path, weights_only=True, map_location="cpu")
     if checkpoint["input_dim"] != ROAD_DIM:
         raise ValueError("wrong encoder")
     model = E2EUrbanPlanner(bev_dim=ROAD_DIM)
     model.load_state_dict(checkpoint["state_dict"])
-    return E2ENeuralPolicy(model, name="road_r" + str(checkpoint["round"]), geometry="kinematic")
+    return E2ENeuralPolicy(model, name="road_r" + str(checkpoint["round"]), route_spacing=route_spacing(checkpoint))
 
 
 def world(spec):
-    return ChallengeWorld(spec, rig=FixedRig(spec, size=(256, 128), ring=False), single_cam=True)
+    return ChallengeWorld(spec, rig=FixedRig(spec, size=(256, 128), ring=False))
 
 
 def dump(path, value):
     tmp = path.with_suffix(".new")
     tmp.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
     tmp.replace(path)
+
+
+def lock(path, plan):
+    """Save what a training run uses. A run that is resumed must use the same."""
+    if path.exists():
+        saved = json.loads(path.read_text())
+        require_current(saved, str(path))
+        require(saved == json.loads(json.dumps(plan)), f"{path}: inputs changed, use a new run directory")
+    else:
+        dump(path, plan)
 
 
 def train(store, until):
@@ -71,16 +90,14 @@ def train(store, until):
     av2 = load_real_av2_cotrain()
     suite = sample_suite("train", SEED, sum(item[0] for item in SCHEDULE))
     manifest = dict(
+        simulator=VERSION,
         seed=SEED,
         schedule=SCHEDULE,
         initial_sha256=checksum(CKPT_OFFLINE),
         frames=len(av2["route"]),
         scenes=[asdict(s) for s in suite],
     )
-    lock = store / "train.json"
-    if lock.exists() and json.loads(lock.read_text()) != json.loads(json.dumps(manifest)):
-        raise ValueError("inputs changed, use a new run directory")
-    dump(lock, manifest)
+    lock(store / "train.json", manifest)
     buffers = []
     first = 0
     print("DAgger", device, len(suite), len(av2["route"]), len(set(s.seed for s in suite)), flush=True)
@@ -88,7 +105,7 @@ def train(store, until):
         start = time.monotonic()
         out = store / f"road_r{idx}.pt"
         report = out.with_suffix(".json")
-        student = E2ENeuralPolicy(model, name="collect", geometry="kinematic")
+        student = E2ENeuralPolicy(model, name="collect")
         paths = []
         for number, s in enumerate(suite[first : first + 7 * n], first):
             path = store / f"scene_{number:03d}.npz"
@@ -126,6 +143,7 @@ def train(store, until):
             dict(
                 state_dict={k: v.detach().cpu().clone() for k, v in model.state_dict().items()},
                 input_dim=ROAD_DIM,
+                simulator=VERSION,
                 round=idx,
                 samples=total,
                 initial_sha256=manifest["initial_sha256"],

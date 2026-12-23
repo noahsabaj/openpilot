@@ -8,8 +8,13 @@ R = D / 'results'
 PROBE = ('dev_stop_auc', 'dev_decel_mae', 'test_auc')
 
 
+def data_path(name):
+  """A report and its data share a name, except where the data is called results.json."""
+  return R / (f'{name}.json' if not name.endswith('/report') else name.removesuffix('report') + 'results.json')
+
+
 def load(name):
-  path = R / f'{name}.json'
+  path = data_path(name)
   return json.loads(path.read_text()) if path.is_file() else None
 
 
@@ -85,6 +90,20 @@ def simulation(closed, dagger):
   return pick(dagger or closed, 'overall', 'by_family') | models | {'videos': videos}
 
 
+def benchmark(r):
+  """The locked benchmark. `experiments.benchmark score` writes it beside the design, and a copy is published here."""
+  general = r['counts']['general']
+  groups = ('general', 'stop_light', 'stop_yield_cross', 'pause')
+  drivers = ('current-seven', 'fixed-seven', 'fixed-front', 'openpilot', 'blind')
+  return {
+    'simulator': r['simulator'],
+    'episodes': r['episodes'],
+    'worlds': general['blind']['worlds'],
+    'passes': {g: {d: [r['counts'][g][d]['full_pass'], r['counts'][g][d]['worlds']] for d in drivers if d in r['counts'][g]} for g in groups},
+    'answers': [pick(a, 'question', 'worlds', 'points', 'low', 'high') for a in r['answers']],
+  }
+
+
 def forester(study, audit):
   return {
     'badge': 'Desktop / Passive Only · dashcamOnly=True',
@@ -107,6 +126,7 @@ def shadow(r):
 
 # Key in the bundle, how to summarize the reports, and each report's title and file.
 SECTIONS = (
+  ('benchmark', benchmark, ('Driving benchmark, simulator 2.0.0', 'sim/benchmark-2.0.0/report')),
   ('stopAudit', stop_audit, ('Stop & red-light root cause', 'stop-root-cause'), ('Internal ONNX heads audit', 'internal-heads-audit')),
   ('probe', probe, ('Frozen-Scarab stop/decel probe', 'probe-report')),
   ('hybridCoord', hybrid, ('125-case 4-way & coordinate hybrid', 'hybrid-125-report')),
@@ -146,7 +166,7 @@ def main():
     if not any(found):
       continue
     payload[key] = summarize(*found)
-    payload['reports'] += [{'title': title, 'md': f'results/{name}.md', 'json': f'results/{name}.json'} for (title, name), report in zip(reports, found, strict=True) if report]
+    payload['reports'] += [{'title': title, 'md': f'results/{name}.md', 'json': 'results/' + data_path(name).relative_to(R).as_posix()} for (title, name), report in zip(reports, found, strict=True) if report]
   out = D / 'research.js'
   out.write_text('const RESEARCH = ' + json.dumps(payload, separators=(',', ':'), allow_nan=False) + ';\n')
   print(f'Wrote {out} ({out.stat().st_size} bytes, {len(payload["reports"])} reports)')

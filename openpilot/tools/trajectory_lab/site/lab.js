@@ -527,6 +527,19 @@ if(typeof RESEARCH!=='undefined' && RESEARCH && el('researchSection')){
     }
   }
 
+  if(RESEARCH.benchmark){
+    const bm=RESEARCH.benchmark,card=make('div','',secEl);card.className='research-card';
+    make('h3','Driving benchmark · simulator '+bm.simulator,card);
+    make('p',bm.worlds+' general worlds and separate pedestrian crossings, '+bm.episodes+' drives, all set before any of these drivers saw them. The earlier simulator scores on this page are from 1.0.0 and cannot be compared: there, a driver who ignored lights and cross traffic passed most of those worlds.',card);
+    const names={'current-seven':'road_r2, seven cameras','fixed-seven':'c2, seven cameras','fixed-front':'c2, front camera only',openpilot:'Stock openpilot',blind:'Driver who does not look'};
+    const share=(g,d)=>bm.passes[g][d]?bm.passes[g][d].join('/'):'—';
+    addTable(card,['Driver','All general worlds','Lights that need a stop','Stop signs with cross traffic','Walkers who pause'],
+      Object.entries(names).map(([d,title])=>[title,...['general','stop_light','stop_yield_cross','pause'].map(g=>share(g,d))]));
+    addTable(card,['Question fixed in advance','Worlds','Difference in points','95% interval'],
+      bm.answers.map(a=>[a.question,a.worlds,fmt(a.points,1),fmt(a.low,1)+' to '+fmt(a.high,1)]));
+    make('p','Nothing in the image marks a stop sign, so openpilot cannot know about one. Cars in this simulator brake more than twice as hard as real tires allow.',card);
+  }
+
   if(RESEARCH.stopAudit){
     const card=make('div','',secEl);card.className='research-card';
     make('h3','1. Stop & red-light root cause + internal ONNX heads',card);
@@ -616,7 +629,7 @@ if(typeof RESEARCH!=='undefined' && RESEARCH && el('researchSection')){
 
   if(RESEARCH.closedLoopSim){
     const cs=RESEARCH.closedLoopSim,card=make('div','',secEl);card.className='research-card';
-    make('h3','8. Original simulator benchmark · 25 development cases',card);
+    make('h3','8. Original simulator benchmark (1.0.0) · 25 development cases',card);
     make('p','This historical comparison used simulator-provided vehicle positions for the DAgger models. All 25 scenarios were inspected during development. See the camera study for the separate holdout and camera-derived tracks.',card);
     make('p','stock_scarab and hybrid_v1 are not valid openpilot baselines. Their images had the wrong field of view, horizon and camera height for the network, so these rows say nothing about how openpilot drives. T04 is labeled a left turn but its route goes straight, so the turn group has four real turns. Every policy passed T04. It was the only turn case that stock_scarab and hybrid_v1 passed, which leaves both at 0 of 4 real turns.',card);
     const invalid=['stock_scarab','hybrid_v1'];

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run a simulation module on a Linux machine with an NVIDIA GPU, sharing one detector between all workers.
-#   bash experiments/linux.sh experiments.crossing_test run --jobs 12 --part 0 2
+#   bash experiments/linux.sh experiments.benchmark run --jobs 12 --part 0 2
 # Needs NVIDIA's OpenGL/EGL package (Ubuntu: libnvidia-gl-<driver>-server) and uv. The first run builds two
 # environments and compiles the detector for this GPU, which takes a few minutes.
 set -euo pipefail
@@ -8,6 +8,7 @@ cd "$(dirname "$0")/.."
 root="$PWD/openpilot"
 export ADVANCE_ROOT="$PWD" PYTHONHASHSEED=0 PYTHONDONTWRITEBYTECODE=1 MALLOC_ARENA_MAX=2
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+export MODELS="${MODELS:-$PWD/../../outputs/EyeSight-lab/models}"
 export PYTHONPATH="$PWD:$root:$root/msgq_repo:$root/opendbc_repo"
 export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/10_nvidia.json
 # One job per machine. Overlapping jobs run out of GPU memory, which can damage images without an error.
@@ -33,7 +34,7 @@ export DETECTOR_SOCKET="$folder/detector.sock"
 mkdir -p experiments/run/logs
 log="experiments/run/logs/detector-$(date -u +%Y%m%dT%H%M%SZ).log"
 # The detector must not outlive this script or keep its lock.
-env -u PYTHONPATH setpriv --pdeathsig TERM detenv/bin/python experiments/detector_main.py view/detection/yolox_s.onnx "$DETECTOR_SOCKET" > "$log" 2>&1 9>&- &
+env -u PYTHONPATH setpriv --pdeathsig TERM detenv/bin/python experiments/detector_server.py view/detection/yolox_s.onnx "$DETECTOR_SOCKET" > "$log" 2>&1 9>&- &
 server=$!
 finish() {
   status=$?

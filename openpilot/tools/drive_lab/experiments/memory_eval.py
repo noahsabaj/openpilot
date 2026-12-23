@@ -9,16 +9,19 @@ from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
+from openpilot.tools.e2e_sim import VERSION
 from openpilot.tools.e2e_sim.challenge import sample_suite
 from openpilot.tools.surround_lab.rig import require
 
 from e2e_planner.causal import checksum
 
 from . import evaluate, hidden
-from .crossings import kind_of, suite
+from .aggregate import kind_of
+from .crossings import suite
 from .memory_model import is_memory_checkpoint, policy
 from .memory_train import HOME, spec_from
 from .train import dump
+from .versions import require_current
 
 HIDDEN_SEED, CROSSING_SEED, GENERAL_SEED = 318840, 551203, 774411
 BESIDE_M = (-20.0, 5.0)  # from the walker's line: the stretch where a driver slows for the parked vehicle
@@ -26,7 +29,7 @@ SLOWED_MPS = 4.5
 
 
 def development(name):
-    """Development worlds. The crossing and general sets are the ones the crossing policy was chosen on."""
+    """Development worlds."""
     if name == "hidden":
         return hidden.suite("dev", HIDDEN_SEED, 180)
     if name == "crossing":
@@ -56,7 +59,7 @@ def run(models, names, repeats, out, jobs, part):
         row.pop("luma_b64")
         world = hidden.HiddenWorld.latest
         row.update(speed_at_line=world.speed_at_line, confirmed_before_hiding=int(world.confirmed_before_hiding), repeat=k)
-        item = dict(model=model, checkpoint_sha256=digests[model], set=name, result=row, history=trace)
+        item = dict(simulator=VERSION, model=model, checkpoint_sha256=digests[model], set=name, result=row, history=trace)
         dump(out / f"{model}_{name}_{spec.scenario_id}_{k}.json", item)
 
     out.mkdir(parents=True, exist_ok=True)
@@ -68,7 +71,9 @@ def run(models, names, repeats, out, jobs, part):
                 for model in drivers:  # every model meets a world on the same machine
                     done = out / f"{model}_{name}_{spec.scenario_id}_{k}.json"
                     if done.exists():
-                        require(json.loads(done.read_text()).get("checkpoint_sha256") == digests[model], f"{done} is not known to be from this {model}")
+                        item = json.loads(done.read_text())
+                        require_current(item, str(done))
+                        require(item["checkpoint_sha256"] == digests[model], f"{done} is from another {model}")
                     else:
                         tasks.append((done.stem, (model, name, spec, k)))
     failed = each(tasks, work, jobs, out / "logs")
@@ -78,16 +83,14 @@ def run(models, names, repeats, out, jobs, part):
 
 
 def results(out):
-    """Every recorded episode. All episodes under one model name must come from one checkpoint."""
+    """Every recorded episode. They must come from this simulator, and all under one model name from one checkpoint."""
     digests = {}
     for path in sorted(out.glob("*.json")):
         item = json.loads(path.read_text())
-        digest = item.get("checkpoint_sha256")
+        require_current(item, str(path))  # the scenes that `tally` looks up are those of this version
+        digest = item["checkpoint_sha256"]
         require(digests.setdefault(item["model"], digest) == digest, f"{path} is from another checkpoint than the other {item['model']} results")
         yield item
-    unknown = sorted(m for m, digest in digests.items() if digest is None)
-    if unknown:
-        print("recorded without a checkpoint digest, so not verified:", *unknown)
 
 
 def report(out):
@@ -159,9 +162,9 @@ def tally(out):
 def publish(out, path):
     """Rewrite the rows of the published memory results from the same episodes. The recorded model digests stay as they are."""
     data = json.loads(path.read_text())
+    require_current(data, str(path))
     for item in results(out):
-        stamp = item.get("checkpoint_sha256")
-        require(stamp is None or stamp == data["models"].get(item["model"]), f"{item['model']} is not the published checkpoint")
+        require(item["checkpoint_sha256"] == data["models"].get(item["model"]), f"{item['model']} is not the published checkpoint")
     rows = [
         dict(model=model, scenes_of=kind, **{k: None if isinstance(v, float) and np.isnan(v) else v for k, v in row.items()})
         for (model, kind), row in sorted(tally(out).items())

@@ -20,6 +20,7 @@ from pathlib import Path
 import numpy as np
 import torch
 import torch.nn.functional as F
+from openpilot.tools.e2e_sim import VERSION
 from openpilot.tools.e2e_sim.challenge import FAMILIES, ChallengeSpec, sample_suite
 from openpilot.tools.e2e_sim.policies import _accel_to_throttle_brake, encode_route_vec
 from openpilot.tools.e2e_sim.route import RoadTracks, encode_road
@@ -38,6 +39,7 @@ from .crossings import FAMILY, suite
 from .memory_model import ARMS, fresh, is_memory_checkpoint, load, policy, save
 from .recall import whole_drive
 from .train import dump
+from .versions import require_current
 
 HOME = Path("experiments/run/memory")
 PARENT = Path("experiments/run/crossing-models/c2.pt")
@@ -100,7 +102,7 @@ def drive(spec, detector, student, share):
     torch.manual_seed(spec.seed)
     rng = np.random.default_rng(spec.seed)
     camera = evaluate.ImageTracks(detector, threshold=evaluate.RULES["threshold"])
-    world = evaluate.ChallengeWorld(spec, single_cam=True, rig=FixedRig(spec, perception=camera, size=tuple(evaluate.RULES["render"]), stride=4))
+    world = evaluate.ChallengeWorld(spec, rig=FixedRig(spec, perception=camera, size=tuple(evaluate.RULES["render"]), stride=4))
     world._collect_actors = world.bev.step = evaluate.forbidden
     teacher, road, data = RememberingTeacher(), RoadTracks(), defaultdict(list)
     try:
@@ -182,7 +184,8 @@ def collect(folder, stage, student, jobs):
         data, row = drive(spec, detector, driver, share)
         out = folder / f"scene_{number:03d}.npz"
         np.savez(out, **data)
-        dump(out.with_suffix(".json"), dict(**row, scenario_id=spec.scenario_id, seed=spec.seed, student=stamp, sha256=checksum(out)))
+        made = dict(simulator=VERSION, scenario_id=spec.scenario_id, seed=spec.seed, student=stamp, sha256=checksum(out))
+        dump(out.with_suffix(".json"), dict(**row, **made))
 
     paths = [folder / f"scene_{n:03d}.npz" for n in range(len(rows))]
     require(set(folder.glob("scene_*.npz")) <= set(paths), f"{folder} holds drives that are not in the plan")
@@ -200,6 +203,8 @@ def collect(folder, stage, student, jobs):
 
 def drives(folders):
     """Every drive in order, one dict of arrays per drive, and one digest of all their files."""
+    for plan in (EXTRA / "scenes.json", *(CROSSING_HOME / f"round{k}/scenes.json" for k in range(len(ROUNDS)))):
+        require_current(json.loads(plan.read_text()), str(plan))
     paths = [p for k in range(len(ROUNDS)) for p in sorted((CROSSING_HOME / f"round{k}").glob("scene_*.npz"))]
     require(len(paths) == sum(r[1] + sum(r[2].values()) for r in ROUNDS), "incomplete crossing drives")
     paths += [EXTRA / f"camera_{i:03d}.npz" for i in range(40)]

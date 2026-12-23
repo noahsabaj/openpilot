@@ -12,13 +12,14 @@ from unittest import mock
 
 import numpy as np
 import torch
+from openpilot.tools.e2e_sim import VERSION
 from openpilot.tools.e2e_sim.route import Route, encode_road
 from openpilot.tools.surround_lab.bev import EgoTrack
 
 from e2e_planner.causal import checksum
 from experiments import hidden, memory_eval, memory_train
 from experiments.adapt import EXTRA
-from experiments.crossings import kind_of
+from experiments.aggregate import kind_of
 from experiments.memory_model import ARMS, MemoryPlanner, MemoryPolicy, fresh, load
 from experiments.memory_train import KEYS, OWN, SHARED, RememberingTeacher, scenes, train
 from experiments.recall import whole_drive
@@ -275,7 +276,7 @@ class TestTeacher(unittest.TestCase):
 def recorded(path, scene, student="a"):
     """A tiny drive and its record."""
     np.savez(path, **{k: np.zeros(3) for k in KEYS})
-    dump(path.with_suffix(".json"), dict(scene, student=student, sha256=checksum(path), errors=dict(collision=False)))
+    dump(path.with_suffix(".json"), dict(scene, simulator=VERSION, student=student, sha256=checksum(path), errors=dict(collision=False)))
 
 
 def inline(tasks, work, jobs, logs):
@@ -292,7 +293,11 @@ class TestRecords(unittest.TestCase):
             (root / "own").mkdir()
             for path in [root / f"camera_{i:03d}.npz" for i in range(40)] + [root / "own/scene_000.npz"]:
                 recorded(path, dict(seed=1, scenario_id="x"))
+            dump(root / "scenes.json", {})
             with mock.patch.multiple(memory_train, ROUNDS=(), EXTRA=root):
+                with self.assertRaisesRegex(ValueError, "scenes.json belongs to simulator 1.0.0"):
+                    memory_train.drives([root / "own"])
+                dump(root / "scenes.json", dict(simulator=VERSION))
                 data, digest = memory_train.drives([root / "own"])
                 self.assertEqual(len(data), 41)
                 np.savez(root / "own/scene_000.npz", **{k: np.ones(3) for k in KEYS})
@@ -361,7 +366,7 @@ class TestEvaluation(unittest.TestCase):
                 mock.patch.multiple(memory_eval, **stubs), mock.patch.object(hidden, "install"), mock.patch("experiments.simulate.prepare"),
                 mock.patch("experiments.workers.each", inline), mock.patch.object(memory_eval.evaluate, "run_case", run_case),
                 mock.patch.object(hidden.HiddenWorld, "latest", SimpleNamespace(speed_at_line=None, confirmed_before_hiding=0)),
-                redirect_stdout(StringIO()) as shown,
+                redirect_stdout(StringIO()),
             ):
                 go = lambda *models: memory_eval.run(models, ["hidden"], 1, root / "out", 1, (0, 1))  # noqa: E731
                 with self.assertRaises(ValueError):
@@ -372,33 +377,28 @@ class TestEvaluation(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     go(two)
                 self.assertEqual({r["checkpoint_sha256"] for r in memory_eval.results(root / "out")}, {checksum(one)})
-                self.assertNotIn("not verified", shown.getvalue())
 
                 path = sorted((root / "out").glob("*.json"))[0]
-                old = json.loads(path.read_text())
-                del old["checkpoint_sha256"]
-                dump(path, old)
-                with self.assertRaises(ValueError):
-                    go(one)  # a result of unknown origin is not skipped
-                with self.assertRaises(ValueError):
-                    list(memory_eval.results(root / "out"))
-                for other in sorted((root / "out").glob("*.json"))[1:]:
-                    other.unlink()
-                self.assertEqual(len(list(memory_eval.results(root / "out"))), 1)
-                self.assertIn("not verified: m-1", shown.getvalue())
+                item = json.loads(path.read_text())
+                del item["simulator"]
+                dump(path, item)
+                for use in (lambda: go(one), lambda: list(memory_eval.results(root / "out"))):
+                    with self.assertRaisesRegex(ValueError, "simulator 1.0.0"):  # neither skipped nor counted
+                        use()
 
     def test_publishing_refuses_other_episodes(self):
         row = dict(scenario_id="hidden-gone-1", family="", repeat=0, full_pass=True, collision=False, timeout=False, steps=9, confirmed_before_hiding=0)
         with TemporaryDirectory() as folder, mock.patch.object(memory_eval, "kind_of", lambda _: "gone"):
             out, target = Path(folder) / "eval", Path(folder) / "results.json"
             out.mkdir()
-            dump(out / "m.json", dict(model="m", checkpoint_sha256="a", set="hidden", result=row, history=[]))
+            dump(out / "m.json", dict(simulator=VERSION, model="m", checkpoint_sha256="a", set="hidden", result=row, history=[]))
             stored = [dict(model="m", scenes_of="gone")]
-            for models, rows in ((dict(m="b"), stored), (dict(m="a"), [*stored, dict(model="n", scenes_of="gone")])):
-                dump(target, dict(models=models, rows=rows))
+            good = dict(simulator=VERSION, models=dict(m="a"), rows=stored)
+            for change in (dict(models=dict(m="b")), dict(rows=[*stored, dict(model="n", scenes_of="gone")]), dict(simulator="1.0.0")):
+                dump(target, good | change)
                 with self.assertRaises(ValueError):
                     memory_eval.publish(out, target)
-            dump(target, dict(models=dict(m="a"), rows=stored))
+            dump(target, good)
             memory_eval.publish(out, target)
             self.assertEqual(json.loads(target.read_text())["rows"][0]["scenes"], 1)
 
@@ -411,7 +411,8 @@ class TestEvaluation(unittest.TestCase):
                 row = dict(
                     scenario_id=scene.scenario_id, family="", repeat=k, full_pass=True, collision=False, timeout=False, steps=9, confirmed_before_hiding=0,
                 )
-                dump(Path(folder) / f"m_{k}.json", dict(model="m", checkpoint_sha256="a", set="hidden", result=row, history=history))
+                item = dict(simulator=VERSION, model="m", checkpoint_sha256="a", set="hidden", result=row, history=history)
+                dump(Path(folder) / f"m_{k}.json", item)
             found = memory_eval.tally(Path(folder))["m", "empty"]
         self.assertEqual((found["slowest_mean"], found["slowest_median"]), (4.0, 3.0))
         self.assertAlmostEqual(found["not_slowed"], 100 / 3)

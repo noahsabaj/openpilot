@@ -351,7 +351,7 @@ function showVideo() {
 function initSimulation(){
   $('draft').hidden=!data.draft;
   const d=data.overall.seven,ms=d.perception_median_of_medians_ms;
-  put('simLead',data.counts[1]+' closed-loop runs used '+data.counts[0]+' different scenarios. Select a comparison and a square to inspect both outcomes and speed curves.');
+  put('simLead','These scores are from simulator 1.0.0. In it most lights turned green and cross traffic was gone before the car arrived, so they do not show that the planner obeys lights or gives way. The report for 2.0.0 is listed under the evidence. '+data.counts[1]+' closed-loop runs used '+data.counts[0]+' different scenarios. Select a comparison and a square to inspect both outcomes and speed curves.');
   facts('simNumbers',[
     ['Seven-camera passes',d.full_pass+' / '+d.n,'Completed without a scored failure'],
     ['Collision cases',String(d.collision),d.timeout+' timeouts · '+d.off_road+' route departures'],
@@ -445,7 +445,7 @@ function initReports(){
     put('fresh','The locked models produced forecasts on '+data.additional.seal.n+' of '+data.additional.total+' eligible additional recordings. The prediction file was sealed before scoring. Intervals resample whole recordings. This group comes from previously unused recordings left after earlier selections.');
   }
   const refs=[
-    ['Held-out simulation','sim/holdout/report.md'],['Per-episode table','sim/holdout/episodes.csv'],['Test design','sim/holdout/design.json'],
+    ['Driving benchmark, simulator 2.0.0','sim/benchmark-2.0.0/report.md'],['Held-out simulation (1.0.0)','sim/holdout/report.md'],['Per-episode table','sim/holdout/episodes.csv'],['Test design','sim/holdout/design.json'],
     ['Earlier 25 scenarios','sim/legacy/report.md'],['Checkpoint selection','sim/selection.md'],['Training history','sim/training.json'],
     ['Depth evaluation','surround/depth/report.md'],['Side and rear views','surround/depth/sectors.md'],['Tracking results','surround/depth/test_continuous.json'],
     ['Causal validation','shadow/causal-verification.json'],['Offline forecasts','e2e-offline-report.md'],['Shadow review','shadow/shadow-report.md'],
